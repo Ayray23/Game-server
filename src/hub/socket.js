@@ -1,0 +1,105 @@
+'use strict';
+const { Rooms, requireThat } = require('./rooms');
+const { EVENTS } = require('./protocol');
+const { installSocial } = require('./social');
+function attachHub(io, { verify, store, auth, reserve, grace = 60000 }) {
+  const ns = io.of('/hub'), rooms = new Rooms(), timers = new Map(), connections = new Map();
+  const userChannel = uid => 'user:' + uid;
+  const notify = (uid, event, data) => ns.to(userChannel(uid)).emit(event, data);
+  const settings={maintenance:false};
+  const stopConfig=store?.collection('hubConfig').doc('platform').onSnapshot(s=>{settings.maintenance=s.get('maintenance')===true;},()=>console.error('Hub configuration listener unavailable'));
+  const voice = require('./voice').createVoice(ns,rooms);
+  const announce = room => {
+    voice.roomChanged();
+    for (const m of room?.members || []) notify(m.uid, EVENTS.ROOM_STATE, room);
+    ns.emit('hub:discovery', rooms.discover());
+  };
+  const {existingGames,Matchmaker} = require('./games');
+  const registry=reserve?require('./games').withLegacyMatches(reserve):existingGames(), queue=new Matchmaker(registry,notify);
+  const sweep=setInterval(()=>queue.expire(),1000).unref();
+  ns.use(async (socket, next) => {
+    try {
+      const claims = await verify(socket.handshake.auth?.token);
+      requireThat(claims.uid && !claims.banned && !claims.suspended && claims.exp * 1000 > Date.now(), 'Account unavailable');
+      socket.data.claims = claims;
+      next();
+    } catch { next(new Error('Sign-in required or account unavailable')); }
+  });
+  ns.on('connection', socket => {
+    const { uid, name, exp, admin } = socket.data.claims;
+    const expire = setTimeout(() => socket.disconnect(true), exp * 1000 - Date.now());
+    socket.join(userChannel(uid));
+    connections.set(uid, (connections.get(uid) || 0) + 1);
+    clearTimeout(timers.get(uid)); timers.delete(uid);
+    const presenceChanged=async(offline)=>{
+      if(!store)return;
+      const profile=store.collection('hubProfiles').doc(uid);
+      if(!(await profile.get()).get('showPresence'))return;
+      if(offline)await profile.update({lastSeen:Date.now()});
+      const peers=await store.collection('hubEdges').where('members','array-contains',uid).limit(100).get();
+      for(const edge of peers.docs)if(edge.get('state')==='friends')notify(edge.get('members').find(id=>id!==uid),'social:changed');
+    };
+    if(connections.get(uid)===1)presenceChanged(false).catch(()=>console.warn('Presence update unavailable'));
+    let budget = 60, refill = Date.now(), pending = 0;
+    function action(event, fn) {
+      socket.on(event, async (data, ack) => {
+        if (typeof ack !== 'function') return;
+        const now = Date.now();
+        budget = Math.min(60, budget + (now - refill) / 250); refill = now;
+        if (budget < 1 || pending >= 8) return ack({ error: 'Please slow down' });
+        budget--; pending++;
+        try {
+          requireThat(data && typeof data === 'object' && !Array.isArray(data), 'Invalid request');
+          requireThat(!settings.maintenance || admin===true || [EVENTS.SNAPSHOT,'hub:ping',EVENTS.LEAVE_ROOM,'voice:leave','call:end'].includes(event),'Hub maintenance in progress');
+          const value = await fn(data);
+          ack({ ok: true, value: value ?? null, at: now });
+        } catch (err) {
+          ack({ error: err.code ? 'Service unavailable' : err.message });
+        } finally { pending--; }
+      });
+    }
+    action(EVENTS.SNAPSHOT, () => ({ room: rooms.current(uid) || null, rooms: rooms.discover(), admin: admin === true }));
+    action(EVENTS.CREATE_ROOM, d => announce(rooms.create(uid, name || 'Player', d)));
+    action(EVENTS.JOIN_ROOM, d => announce(rooms.join(uid, name || 'Player', d)));
+    action(EVENTS.LEAVE_ROOM, () => { announce(rooms.leave(uid)); notify(uid, EVENTS.ROOM_STATE, null); });
+    action(EVENTS.READY, d => announce(rooms.ready(uid, d.ready)));
+    action(EVENTS.CHAT, d => announce(rooms.chat(uid, d.text)));
+    action('hub:lock', d => announce(rooms.settings(uid, d)));
+    action('hub:kick', ({ target }) => {
+      const r = rooms.member(uid);
+      requireThat(r.host === uid && target !== uid && rooms.current(target) === r, 'Host access required');
+      announce(rooms.leave(target)); notify(target, EVENTS.ROOM_STATE, null);
+    });
+    action('game:list',()=>registry.catalog());
+    action('match:queue',async({game,mode,party})=>{
+      let members=[uid];
+      if(party){const r=rooms.member(uid); requireThat(r.host===uid,'Host access required');const players=r.members.filter(p=>!p.spectator);
+        requireThat(players.every(p=>p.ready&&connections.has(p.uid)),'All party members must be ready');members=players.map(p=>p.uid);}
+      const rating=mode==='ranked' && store ? Number((await store.collection('players').doc(uid).get()).get('points')||0) : 0;
+      return queue.enqueue(members,game,mode,rating);
+    });
+    action('match:cancel',()=>queue.cancel(uid));
+    action('match:accept',({id})=>queue.accept(uid,id));
+    action('match:input',({id,seq,input})=>queue.input(uid,id,seq,input));
+    action('hub:ping', () => Date.now());
+    action('hub:health', () => {
+      requireThat(admin === true, 'Administrator access required');
+      return { connections: ns.sockets.size, online: connections.size, rooms: rooms.rooms.size, uptime: Math.floor(process.uptime()) };
+    });
+    if (store) socket.data.canCall=installSocial({ uid, store, action, notify, rooms, connections,voice });
+    if(store&&auth)require('./admin').installAdmin({action,uid,claims:socket.data.claims,auth,store,rooms,announce,notify,ns,registry,queue,settings});
+    voice.attach(socket,action,uid);
+    socket.on('disconnect', () => {
+      clearTimeout(expire);
+      const count = connections.get(uid) - 1;
+      if (count) { connections.set(uid, count); return; }
+      connections.delete(uid);presenceChanged(true).catch(()=>console.warn('Presence update unavailable'));
+      if(!queue.sessions.has(queue.busy.get(uid)))queue.cancel(uid);
+      if (rooms.current(uid)) timers.set(uid, setTimeout(() => {
+        timers.delete(uid); announce(rooms.leave(uid));
+      }, grace).unref());
+    });
+  });
+  return { rooms, queue, close() { stopConfig?.(); clearInterval(sweep); for (const timer of timers.values()) clearTimeout(timer); timers.clear(); } };
+}
+module.exports = { attachHub };
