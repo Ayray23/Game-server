@@ -13,8 +13,8 @@ try{
  }
 }catch(e){console.warn('Firebase Admin is not configured:',e.message)}
 
-const app=express();const origins=(process.env.CLIENT_ORIGIN || 'http://localhost:5173,https://game-app-eight-lilac.vercel.app').split(',').map(x=>x.trim());app.use(cors({origin:origins}));app.get('/health',(_q,s)=>s.json({ok:true,service:'game-server'}));const server=http.createServer(app);
-const io=new Server(server,{cors:{origin:origins,methods:['GET','POST']}});
+const app=express();const origins=(process.env.CLIENT_ORIGIN || 'http://localhost:5173,https://game-app-eight-lilac.vercel.app').split(',').map(x=>x.trim());app.use(cors({origin:origins}));app.get('/health',(_q,s)=>s.json({ok:true,service:'game-server',firebaseConfigured:Boolean(adminAuth&&firestore)}));const server=http.createServer(app);
+const io=new Server(server,{maxHttpBufferSize:65536,allowRequest:(req,done)=>done(null,!req.headers.origin||origins.includes(req.headers.origin)),cors:{origin:origins,methods:['GET','POST']}});
 const hub=require('./src/hub/socket').attachHub(io,{store:firestore,auth:adminAuth,reserve:reserveLegacy,verify:token=>adminAuth.verifyIdToken(token,true)});
 io.use(async(socket,next)=>{
  const token=socket.handshake.auth?.token;

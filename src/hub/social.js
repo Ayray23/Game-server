@@ -1,7 +1,11 @@
 'use strict';
 const { createHash } = require('node:crypto');
 const { requireThat, shortText } = require('./rooms');
-function pairId(a, b) { return createHash('sha256').update(JSON.stringify([a, b].sort())).digest('hex'); }
+function pairId(a, b) {
+  return createHash('sha256')
+    .update(JSON.stringify([a, b].sort()))
+    .digest('hex');
+}
 function transition(edge, uid, target, verb) {
   const blocked = new Set(edge.blocked || []);
   if (verb === 'block') blocked.add(uid);
@@ -12,104 +16,247 @@ function transition(edge, uid, target, verb) {
       requireThat(!edge.state, 'Relationship already exists');
       return { ...edge, state: 'pending', sender: uid };
     }
-    if (verb === 'accept' || verb === 'decline') requireThat(edge.state === 'pending' && edge.sender === target, 'No incoming request');
-    else if (verb === 'cancel') requireThat(edge.state === 'pending' && edge.sender === uid, 'No outgoing request');
-    else if (verb === 'remove') requireThat(edge.state === 'friends', 'Friendship required');
+    if (verb === 'accept' || verb === 'decline')
+      requireThat(
+        edge.state === 'pending' && edge.sender === target,
+        'No incoming request',
+      );
+    else if (verb === 'cancel')
+      requireThat(
+        edge.state === 'pending' && edge.sender === uid,
+        'No outgoing request',
+      );
+    else if (verb === 'remove')
+      requireThat(edge.state === 'friends', 'Friendship required');
     else throw new Error('Unknown action');
-    return { ...edge, state: verb === 'accept' ? 'friends' : null, sender: null };
+    return {
+      ...edge,
+      state: verb === 'accept' ? 'friends' : null,
+      sender: null,
+    };
   }
   return { ...edge, blocked: [...blocked], state: null, sender: null };
 }
-function installSocial({ uid, store, action, notify, rooms, connections,voice }) {
-  const profiles = store.collection('hubProfiles'), handles = store.collection('hubHandles'), edges = store.collection('hubEdges');
+function installSocial({
+  uid,
+  store,
+  action,
+  notify,
+  rooms,
+  connections,
+  voice,
+}) {
+  const profiles = store.collection('hubProfiles'),
+    handles = store.collection('hubHandles'),
+    edges = store.collection('hubEdges');
   const own = profiles.doc(uid);
-  require('./groups').installGroups({uid,store,action,notify,pairId});
-  const peer = target => {
-    requireThat(typeof target === 'string' && target.length <= 128 && target && !target.includes('/') && target !== uid, 'Invalid player');
+  require('./groups').installGroups({ uid, store, action, notify, pairId });
+  const peer = (target) => {
+    requireThat(
+      typeof target === 'string' &&
+        target.length <= 128 &&
+        target &&
+        !target.includes('/') &&
+        target !== uid,
+      'Invalid player',
+    );
     return edges.doc(pairId(uid, target));
   };
-  const refresh = target => { notify(uid, 'social:changed'); notify(target, 'social:changed'); };
+  const refresh = (target) => {
+    notify(uid, 'social:changed');
+    notify(target, 'social:changed');
+  };
   action('profile:get', async () => (await own.get()).data() || null);
-  action('profile:save', async ({ handle, discoverable, showPresence, status, photo }) => {
-    const key = shortText(handle, 24).toLowerCase();
-    requireThat(/^[a-z0-9_]{3,24}$/.test(key), 'Use 3–24 letters, digits or underscores');
-    requireThat(['available','busy','away','in-match'].includes(status), 'Invalid status');
-    requireThat(!photo || (typeof photo === 'string' && /^https:\/\//i.test(photo) && photo.length < 1024), 'Use an HTTPS photo URL');
-    await store.runTransaction(async tx => {
-      const [old, claim] = await tx.getAll(own, handles.doc(key));
-      requireThat(!claim.exists || claim.get('uid') === uid, 'Username taken');
-      if (old.exists && old.get('handle') !== key) tx.delete(handles.doc(old.get('handle')));
-      tx.set(handles.doc(key), { uid });
-      tx.set(own, { uid, handle: key, photo: photo || '', discoverable: discoverable === true, showPresence: showPresence === true, status },{merge:true});
-    });
-  });
+  action(
+    'profile:save',
+    async ({ handle, discoverable, showPresence, status, photo }) => {
+      const key = shortText(handle, 24).toLowerCase();
+      requireThat(
+        /^[a-z0-9_]{3,24}$/.test(key),
+        'Use 3–24 letters, digits or underscores',
+      );
+      requireThat(
+        ['available', 'busy', 'away', 'in-match'].includes(status),
+        'Invalid status',
+      );
+      requireThat(
+        !photo ||
+          (typeof photo === 'string' &&
+            /^https:\/\//i.test(photo) &&
+            photo.length < 1024),
+        'Use an HTTPS photo URL',
+      );
+      await store.runTransaction(async (tx) => {
+        const [old, claim] = await tx.getAll(own, handles.doc(key));
+        requireThat(
+          !claim.exists || claim.get('uid') === uid,
+          'Username taken',
+        );
+        if (old.exists && old.get('handle') !== key)
+          tx.delete(handles.doc(old.get('handle')));
+        tx.set(handles.doc(key), { uid });
+        tx.set(
+          own,
+          {
+            uid,
+            handle: key,
+            photo: photo || '',
+            discoverable: discoverable === true,
+            showPresence: showPresence === true,
+            status,
+          },
+          { merge: true },
+        );
+      });
+    },
+  );
   action('social:search', async ({ query }) => {
     const key = shortText(query, 24).toLowerCase();
-    const docs = await profiles.orderBy('handle').startAt(key).endAt(key + '\uf8ff').limit(20).get();
-    const visible = docs.docs.map(d => d.data()).filter(p => p.uid !== uid && p.discoverable);
+    const docs = await profiles
+      .orderBy('handle')
+      .startAt(key)
+      .endAt(key + '\uf8ff')
+      .limit(20)
+      .get();
+    const visible = docs.docs
+      .map((d) => d.data())
+      .filter((p) => p.uid !== uid && p.discoverable);
     if (!visible.length) return [];
-    const relations = await store.getAll(...visible.map(p => peer(p.uid)));
-    return visible.filter((_, i) => !(relations[i].get('blocked') || []).length).map(({uid,handle,photo}) => ({uid,handle,photo}));
+    const relations = await store.getAll(...visible.map((p) => peer(p.uid)));
+    return visible
+      .filter((_, i) => !(relations[i].get('blocked') || []).length)
+      .map(({ uid, handle, photo }) => ({ uid, handle, photo }));
   });
   action('social:change', async ({ target, verb }) => {
     const ref = peer(target);
-    await store.runTransaction(async tx => {
+    await store.runTransaction(async (tx) => {
       const [snap, user, me] = await tx.getAll(ref, profiles.doc(target), own);
       requireThat(user.exists && me.exists, 'Both players need a hub profile');
-      requireThat(verb !== 'request' || user.get('discoverable'), 'Player unavailable');
-      const next = transition(snap.data() || { members: [uid,target], blocked: [] }, uid, target, verb);
-      tx.set(ref, next, {merge:true});
+      requireThat(
+        verb !== 'request' || user.get('discoverable'),
+        'Player unavailable',
+      );
+      const next = transition(
+        snap.data() || { members: [uid, target], blocked: [] },
+        uid,
+        target,
+        verb,
+      );
+      tx.set(ref, next, { merge: true });
     });
-    if(verb==='block'||verb==='remove')voice.endBetween(uid,target);
+    if (verb === 'block' || verb === 'remove') voice.endBetween(uid, target);
     refresh(target);
   });
   action('social:list', async () => {
-    const docs = await edges.where('members','array-contains',uid).limit(100).get();
-    const visible = docs.docs.map(d => d.data()).filter(e => e.state || e.blocked.includes(uid));
+    const docs = await edges
+      .where('members', 'array-contains', uid)
+      .limit(100)
+      .get();
+    const visible = docs.docs
+      .map((d) => d.data())
+      .filter((e) => e.state || e.blocked.includes(uid));
     if (!visible.length) return [];
-    const others = visible.map(e => e.members.find(id => id !== uid));
-    const people = await store.getAll(...others.map(id => profiles.doc(id)));
-    return visible.map((e,i) => ({ target: others[i], handle: people[i].get('handle') || 'Player', state: e.state,
-      lastSeen: e.state==='friends' && people[i].get('showPresence') && !connections.has(others[i]) ? people[i].get('lastSeen') || null : null, blocked: e.blocked.includes(uid), incoming: e.sender !== uid, unread: e.unread?.[uid] || 0,
-      presence: e.state === 'friends' && people[i].get('showPresence') ? (connections.has(others[i]) ? people[i].get('status') : 'offline') : null }));
+    const others = visible.map((e) => e.members.find((id) => id !== uid));
+    const people = await store.getAll(...others.map((id) => profiles.doc(id)));
+    return visible.map((e, i) => ({
+      target: others[i],
+      handle: people[i].get('handle') || 'Player',
+      state: e.state,
+      lastSeen:
+        e.state === 'friends' &&
+        people[i].get('showPresence') &&
+        !connections.has(others[i])
+          ? people[i].get('lastSeen') || null
+          : null,
+      blocked: e.blocked.includes(uid),
+      incoming: e.sender !== uid,
+      unread: e.unread?.[uid] || 0,
+      presence:
+        e.state === 'friends' && people[i].get('showPresence')
+          ? connections.has(others[i])
+            ? people[i].get('status')
+            : 'offline'
+          : null,
+    }));
   });
   async function conversation(target, operation) {
     const ref = peer(target);
-    return store.runTransaction(async tx => {
+    return store.runTransaction(async (tx) => {
       const edge = (await tx.get(ref)).data();
-      requireThat(edge?.state === 'friends' && !edge.blocked.length, 'Friendship required');
+      requireThat(
+        edge?.state === 'friends' && !edge.blocked.length,
+        'Friendship required',
+      );
       return operation(tx, ref, edge);
     });
   }
-  action('dm:send', async ({target, text, requestId, invite}) => {
-    requireThat(typeof requestId === 'string' && /^[\w-]{8,64}$/.test(requestId), 'Invalid message ID');
-    const content = invite ? 'Join my party with code ' + rooms.member(uid).code : shortText(text,1000);
+  action('dm:send', async ({ target, text, requestId, invite }) => {
+    requireThat(
+      typeof requestId === 'string' && /^[\w-]{8,64}$/.test(requestId),
+      'Invalid message ID',
+    );
+    const content = invite
+      ? 'Join my party with code ' + rooms.member(uid).code
+      : shortText(text, 1000);
     await conversation(target, async (tx, ref, edge) => {
-      const doc = ref.collection('messages').doc(pairId(uid,requestId));
+      const doc = ref.collection('messages').doc(pairId(uid, requestId));
       if ((await tx.get(doc)).exists) return;
-      tx.create(doc,{uid,text:content,at:Date.now()});
-      tx.set(ref,{unread:{[target]:(edge.unread?.[target] || 0)+1}},{merge:true});
+      tx.create(doc, { uid, text: content, at: Date.now() });
+      tx.set(
+        ref,
+        { unread: { [target]: (edge.unread?.[target] || 0) + 1 } },
+        { merge: true },
+      );
     });
     refresh(target);
   });
-  action('dm:history', ({target}) => conversation(target, async (tx,ref,edge) => {
-    const docs = await tx.get(ref.collection('messages').orderBy('at','desc').limit(50));
-    if (edge.unread?.[uid]) tx.set(ref,{unread:{[uid]:0},readAt:{[uid]:Date.now()}},{merge:true});
-    return docs.docs.reverse().map(d => ({id:d.id,...d.data(),read:(edge.readAt?.[target] || 0)>=d.get('at')}));
-  }));
-  action('dm:delete', async ({target,id}) => {
-    requireThat(typeof id === 'string' && /^[a-f0-9]{64}$/.test(id), 'Invalid message');
-    await conversation(target, async (tx,ref) => {
+  action('dm:history', async ({ target, before }) => {
+    let changed = false;
+    const rows = await conversation(target, async (tx, ref, edge) => {
+      let query = ref.collection('messages').orderBy('at', 'desc');
+      if (before !== undefined) {
+        requireThat(Number.isFinite(before), 'Invalid cursor');
+        query = query.startAfter(before);
+      }
+      const docs = await tx.get(query.limit(50));
+      if (!before && edge.unread?.[uid]) {
+        changed = true;
+        tx.set(
+          ref,
+          { unread: { [uid]: 0 }, readAt: { [uid]: Date.now() } },
+          { merge: true },
+        );
+      }
+      return docs.docs
+        .reverse()
+        .map((d) => ({
+          id: d.id,
+          ...d.data(),
+          read: (edge.readAt?.[target] || 0) >= d.get('at'),
+        }));
+    });
+    if (changed) refresh(target);
+    return rows;
+  });
+  action('dm:delete', async ({ target, id }) => {
+    requireThat(
+      typeof id === 'string' && /^[a-f0-9]{64}$/.test(id),
+      'Invalid message',
+    );
+    await conversation(target, async (tx, ref) => {
       const doc = ref.collection('messages').doc(id);
-      requireThat((await tx.get(doc)).get('uid') === uid,'Only the author can delete');
+      requireThat(
+        (await tx.get(doc)).get('uid') === uid,
+        'Only the author can delete',
+      );
       tx.delete(doc);
     });
     refresh(target);
   });
-  action('dm:typing', async ({target}) => {
+  action('dm:typing', async ({ target }) => {
     await conversation(target, () => true);
-    notify(target,'dm:typing',{uid});
+    notify(target, 'dm:typing', { uid });
   });
-  return target=>conversation(target,()=>true);
+  return (target) => conversation(target, () => true);
 }
 module.exports = { installSocial, transition };

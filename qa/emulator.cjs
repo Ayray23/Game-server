@@ -1,57 +1,281 @@
 'use strict';
-const assert=require('node:assert/strict'),{io}=require('socket.io-client'),{randomUUID}=require('node:crypto');
-const {EVENTS:E}=require('../src/hub/protocol');
-const base='http://127.0.0.1:5000',clients=[];
-async function connect(token,namespace='/hub'){
-  const socket=io(base+namespace,{forceNew:true,transports:['websocket'],auth:{token},reconnection:false});
-  clients.push(socket);await new Promise((resolve,reject)=>{socket.once('connect',resolve);socket.once('connect_error',reject);});return socket;
+const assert = require('node:assert/strict'),
+  { io } = require('socket.io-client'),
+  { randomUUID } = require('node:crypto');
+const { EVENTS: E } = require('../src/hub/protocol');
+const base = 'http://127.0.0.1:5000',
+  clients = [];
+async function connect(token, namespace = '/hub') {
+  const socket = io(base + namespace, {
+    forceNew: true,
+    transports: ['websocket'],
+    auth: { token },
+    reconnection: false,
+  });
+  clients.push(socket);
+  await new Promise((resolve, reject) => {
+    socket.once('connect', resolve);
+    socket.once('connect_error', reject);
+  });
+  return socket;
 }
-async function account(){
-  const key=randomUUID().replaceAll('-','').slice(0,15);
-  const response=await fetch('http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signUp?key=demo',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:key+'@example.test',password:randomUUID(),returnSecureToken:true})});
-  const {idToken,localId}=await response.json();assert.ok(idToken);
-  const socket=await connect(idToken);
-  const call=async(event,data={})=>{const reply=await socket.timeout(10000).emitWithAck(event,data);if(!reply.ok)throw Error(reply.error);return reply.value;};
-  await call('profile:save',{handle:key,showPresence:true,status:'available',discoverable:true});
-  return {key,token:idToken,uid:localId,socket,call};
+async function account() {
+  const key = randomUUID().replaceAll('-', '').slice(0, 15);
+  const response = await fetch(
+    'http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signUp?key=demo',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        email: key + '@example.test',
+        password: randomUUID(),
+        returnSecureToken: true,
+      }),
+    },
+  );
+  const { idToken, localId } = await response.json();
+  assert.ok(idToken);
+  const socket = await connect(idToken);
+  const call = async (event, data = {}) => {
+    const reply = await socket.timeout(10000).emitWithAck(event, data);
+    if (!reply.ok) throw Error(reply.error);
+    return reply.value;
+  };
+  await call('profile:save', {
+    handle: key,
+    showPresence: true,
+    status: 'available',
+    discoverable: true,
+  });
+  return { key, token: idToken, uid: localId, socket, call };
 }
-async function run(){
+async function run() {
   await assert.rejects(connect('invalid'));
-  const [a,b,c]=await Promise.all([account(),account(),account()]);
-  await assert.rejects(a.call('admin:overview'));await assert.rejects(a.call('hub:health'));
-  assert.equal((await a.call('social:search',{query:b.key}))[0].uid,b.uid);
-  await a.call('social:change',{target:b.uid,verb:'request'});
-  await assert.rejects(a.call('social:change',{target:b.uid,verb:'accept'}));
-  await b.call('social:change',{target:a.uid,verb:'accept'});
-  await a.call('dm:send',{target:b.uid,text:'Hello',requestId:'repeat-test',uid:c.uid});
-  await a.call('dm:send',{target:b.uid,text:'Hello',requestId:'repeat-test'});
-  const history=await b.call('dm:history',{target:a.uid});assert.equal(history.length,1);assert.equal(history[0].uid,a.uid);
-  await assert.rejects(c.call('dm:history',{target:a.uid}));
-  await a.call(E.CREATE_ROOM,{name:'Private party',private:true,capacity:2});
-  const {room}=await a.call(E.SNAPSHOT);assert.ok(room.code);
-  assert.ok(!(await c.call(E.SNAPSHOT)).rooms.some(r=>r.id===room.id));
-  await assert.rejects(c.call(E.JOIN_ROOM,{id:room.id}));await b.call(E.JOIN_ROOM,{code:room.code});
-  await b.call(E.READY,{ready:true});await b.call(E.CHAT,{text:'Room hello',uid:a.uid});
-  assert.equal((await a.call(E.SNAPSHOT)).room.messages[0].uid,b.uid);
-  await assert.rejects(b.call('hub:lock',{locked:true}));await assert.rejects(c.call('voice:join'));
-  await a.call('voice:join');await b.call('voice:join');
-  const signal=new Promise(resolve=>b.socket.once('voice:signal',resolve));
-  await a.call('voice:signal',{to:b.socket.id,data:{type:'ice',candidate:{}}});assert.equal((await signal).from,a.socket.id);
-  await assert.rejects(c.call('voice:signal',{to:b.socket.id,data:{type:'ice'}}));
-  a.socket.disconnect();const again=await connect(a.token);
-  const snap=await again.timeout(5000).emitWithAck(E.SNAPSHOT,{});assert.equal(snap.value.room.id,room.id);
-  await again.timeout(5000).emitWithAck(E.LEAVE_ROOM,{});assert.equal((await b.call(E.SNAPSHOT)).room.host,b.uid);
-  await b.call('social:change',{target:a.uid,verb:'block'});await assert.rejects(b.call('dm:send',{target:a.uid,text:'blocked',requestId:'blocked-test'}));
-  const path='http://127.0.0.1:8080/v1/projects/demo-gamehub/databases/(default)/documents/';
-  for(const collection of ['hubEdges','hubProfiles','players/'+b.uid]){
-    const r=await fetch(path+collection,{headers:{Authorization:'Bearer '+a.token}});assert.equal(r.status,403);
+  const [a, b, c] = await Promise.all([account(), account(), account()]);
+  await assert.rejects(a.call('admin:overview'));
+  await assert.rejects(a.call('hub:health'));
+  assert.equal((await a.call('social:search', { query: b.key }))[0].uid, b.uid);
+  await a.call('social:change', { target: b.uid, verb: 'request' });
+  await assert.rejects(
+    a.call('social:change', { target: b.uid, verb: 'accept' }),
+  );
+  await b.call('social:change', { target: a.uid, verb: 'accept' });
+  await a.call('dm:send', {
+    target: b.uid,
+    text: 'Hello',
+    requestId: 'repeat-test',
+    uid: c.uid,
+  });
+  await a.call('dm:send', {
+    target: b.uid,
+    text: 'Hello',
+    requestId: 'repeat-test',
+  });
+  const history = await b.call('dm:history', { target: a.uid });
+  assert.equal(history.length, 1);
+  assert.equal(history[0].uid, a.uid);
+  await assert.rejects(c.call('dm:history', { target: a.uid }));
+  await a.call(E.CREATE_ROOM, {
+    name: 'Private party',
+    private: true,
+    capacity: 2,
+  });
+  const { room } = await a.call(E.SNAPSHOT);
+  assert.ok(room.code);
+  assert.ok(!(await c.call(E.SNAPSHOT)).rooms.some((r) => r.id === room.id));
+  await assert.rejects(c.call(E.JOIN_ROOM, { id: room.id }));
+  await b.call(E.JOIN_ROOM, { code: room.code });
+  await b.call(E.READY, { ready: true });
+  await b.call(E.CHAT, { text: 'Room hello', uid: a.uid });
+  assert.equal((await a.call(E.SNAPSHOT)).room.messages[0].uid, b.uid);
+  await assert.rejects(b.call('hub:lock', { locked: true }));
+  await assert.rejects(c.call('voice:join'));
+  await a.call('voice:join');
+  await b.call('voice:join');
+  const signal = new Promise((resolve) =>
+    b.socket.once('voice:signal', resolve),
+  );
+  await a.call('voice:signal', {
+    to: b.socket.id,
+    data: { type: 'ice', candidate: {} },
+  });
+  assert.equal((await signal).from, a.socket.id);
+  await assert.rejects(
+    c.call('voice:signal', { to: b.socket.id, data: { type: 'ice' } }),
+  );
+  a.socket.disconnect();
+  const again = await connect(a.token);
+  const snap = await again.timeout(5000).emitWithAck(E.SNAPSHOT, {});
+  assert.equal(snap.value.room.id, room.id);
+  await again.timeout(5000).emitWithAck(E.LEAVE_ROOM, {});
+  assert.equal((await b.call(E.SNAPSHOT)).room.host, b.uid);
+  await b.call('social:change', { target: a.uid, verb: 'block' });
+  await assert.rejects(
+    b.call('dm:send', {
+      target: a.uid,
+      text: 'blocked',
+      requestId: 'blocked-test',
+    }),
+  );
+  const path =
+    'http://127.0.0.1:8080/v1/projects/demo-gamehub/databases/(default)/documents/';
+  for (const collection of ['hubEdges', 'hubProfiles', 'players/' + b.uid]) {
+    const r = await fetch(path + collection, {
+      headers: { Authorization: 'Bearer ' + a.token },
+    });
+    assert.equal(r.status, 403);
   }
-  const batch=[again,b.socket,c.socket];
-  for(const total of [5,15,30]){
-    while(batch.length<total)batch.push(await connect(a.token));
-    const times=await Promise.all(batch.map(async s=>{const before=performance.now();const reply=await s.timeout(5000).emitWithAck('hub:ping',{});assert.ok(reply.ok);return performance.now()-before;}));
-    console.log(total+' concurrent loopback connections, ping p95 '+times.sort((x,y)=>x-y)[Math.ceil(total*.95)-1].toFixed(1)+'ms');
+  const mine = await account(),
+    other = await account();
+  const wait = (s, event, predicate = () => true) =>
+    new Promise((resolve, reject) => {
+      const handle = (data) => {
+        if (predicate(data)) {
+          clearTimeout(timer);
+          s.off(event, handle);
+          resolve(data);
+        }
+      };
+      const timer = setTimeout(() => {
+        s.off(event, handle);
+        reject(Error('Timed out: ' + event));
+      }, 6000);
+      s.on(event, handle);
+    });
+  const offered = wait(mine.socket, 'match:offer');
+  await mine.call('match:queue', { game: 'ttt', mode: 'ranked' });
+  await other.call('match:queue', { game: 'ttt', mode: 'ranked' });
+  const offer = await offered;
+  const started = wait(mine.socket, 'match:start');
+  await mine.call('match:accept', { id: offer.id });
+  await other.call('match:accept', { id: offer.id });
+  const match = await started;
+  assert.equal(match.path, '/tictactoeonline');
+  const gameA = await connect(mine.token, '/'),
+    gameB = await connect(other.token, '/');
+  for (const [socket, name] of [
+    [gameA, 'One'],
+    [gameB, 'Two'],
+  ]) {
+    const joined = wait(socket, 'roomJoined');
+    socket.emit('joinRoom', { game: 'ttt', roomId: match.roomId, name });
+    await joined;
   }
-  console.log('Authenticated social, message privacy, notifications state, rooms, signaling, reconnection, identity, roles and rules passed');
+  for (const [socket, index] of [
+    [gameA, 0],
+    [gameB, 3],
+    [gameA, 1],
+    [gameB, 4],
+    [gameA, 2],
+  ]) {
+    const update = wait(socket, 'game-state', (s) => !!s.board[index]);
+    socket.emit('make-move', { roomId: match.roomId, index });
+    const state = await update;
+    if (index === 2) assert.equal(state.winner, 0);
+  }
+  const { initializeApp } = require('firebase-admin/app'),
+    { getAuth } = require('firebase-admin/auth'),
+    { getFirestore } = require('firebase-admin/firestore');
+  assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST, '127.0.0.1:9099');
+  assert.equal(process.env.FIRESTORE_EMULATOR_HOST, '127.0.0.1:8080');
+  const app = initializeApp({ projectId: 'demo-gamehub' }),
+    db = getFirestore(app),
+    auth = getAuth(app);
+  await auth.setCustomUserClaims(c.uid, { admin: true });
+  const adminToken = await auth.createCustomToken(c.uid, { admin: true });
+  const exchanged = await fetch(
+    'http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithCustomToken?key=demo',
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: adminToken, returnSecureToken: true }),
+    },
+  );
+  const admin = await connect((await exchanged.json()).idToken);
+  const adminCall = async (event, data = {}) => {
+    const reply = await admin.timeout(8000).emitWithAck(event, data);
+    assert.ok(reply.ok, reply.error);
+    return reply.value;
+  };
+  assert.ok((await adminCall('admin:overview')).users.length >= 3);
+  await adminCall('admin:maintenance', { enabled: true });
+  await assert.rejects(mine.call('profile:get'));
+  await adminCall('admin:maintenance', { enabled: false });
+  const accountToSuspend = await account();
+  await adminCall('admin:account', {
+    target: accountToSuspend.uid,
+    status: 'suspended',
+  });
+  await assert.rejects(connect(accountToSuspend.token));
+  for (const person of [mine, other]) {
+    await person.call('social:change', { target: c.uid, verb: 'request' });
+    await c.call('social:change', { target: person.uid, verb: 'accept' });
+  }
+  const group = await c.call('group:create', {
+    name: 'Group',
+    members: [mine.uid, other.uid],
+  });
+  await mine.call('group:send', {
+    id: group,
+    text: 'Group hello',
+    requestId: 'group-qa-test',
+  });
+  assert.equal(
+    (await other.call('group:history', { id: group }))[0].text,
+    'Group hello',
+  );
+  await assert.rejects(b.call('group:history', { id: group }));
+  const subject = await account();
+  await subject.call('account:delete', { confirmation: 'DELETE' });
+  for (let i = 0; i < 50; i++) {
+    if (!(await db.collection('hubDeletionJobs').doc(subject.uid).get()).exists)
+      break;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  assert.equal(
+    (await db.collection('hubProfiles').doc(subject.uid).get()).exists,
+    false,
+  );
+  await assert.rejects(auth.getUser(subject.uid), {
+    code: 'auth/user-not-found',
+  });
+  gameA.disconnect();
+  gameB.disconnect();
+  admin.disconnect();
+  mine.socket.disconnect();
+  other.socket.disconnect();
+  const batch = [again, b.socket, c.socket];
+  for (const total of [5, 15, 30]) {
+    while (batch.length < total) {
+      const users = await Promise.all(
+        Array.from({ length: Math.min(4, total - batch.length) }, () =>
+          account(),
+        ),
+      );
+      batch.push(...users.map((p) => p.socket));
+    }
+    const times = await Promise.all(
+      batch.map(async (s) => {
+        const before = performance.now();
+        const reply = await s.timeout(5000).emitWithAck('hub:ping', {});
+        assert.ok(reply.ok);
+        return performance.now() - before;
+      }),
+    );
+    console.log(
+      total +
+        ' concurrent loopback connections, ping p95 ' +
+        times.sort((x, y) => x - y)[Math.ceil(total * 0.95) - 1].toFixed(1) +
+        'ms',
+    );
+  }
+  console.log(
+    'Authenticated social, message privacy, notifications state, rooms, signaling, reconnection, identity, roles and rules passed',
+  );
 }
-run().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>clients.forEach(c=>c.disconnect()));
+run()
+  .catch((e) => {
+    console.error(e);
+    process.exitCode = 1;
+  })
+  .finally(() => clients.forEach((c) => c.disconnect()));

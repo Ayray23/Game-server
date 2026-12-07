@@ -29,3 +29,8 @@ test('fixture queue validates teams, ratings, acceptance, input order, cancellat
   q.enqueue(['d'],'fixture','ranked',900);now+=21000;q.expire();assert.equal(q.busy.size,0);
   assert.throws(()=>new Matchmaker(existingGames(),()=>{}).enqueue(['a'],'ttt','casual'));
 });
+test('simulation rate, clock history and cleanup',()=>{
+ let time=0,steps=0;const sent=[];
+ const sim=require('../src/hub/simulation').simulation({tickHz:10,updateHz:5,clock:()=>time,step:()=>steps++,capture:()=>steps,send:v=>sent.push(v)});
+ time=200;sim.advance();assert.deepEqual(sent,[2]);assert.equal(sim.historyAt(200),2);assert.throws(()=>sim.setRate(11));sim.dispose();
+});
