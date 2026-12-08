@@ -12,9 +12,13 @@ try{
  }else if(process.env.FIREBASE_PROJECT_ID&&process.env.FIREBASE_CLIENT_EMAIL&&key){
   const app=getApps()[0]||initializeApp({credential:cert({projectId:process.env.FIREBASE_PROJECT_ID,clientEmail:process.env.FIREBASE_CLIENT_EMAIL,privateKey:key.trim().replace(/^"|"$/g,'').replace(/\\n/g,'\n')})});
   adminAuth=getAuth(app);firestore=getFirestore(app);FieldValue=require('firebase-admin/firestore').FieldValue;
-  if(staging) firestore.collection('players').limit(1).select().get()
+  if(staging) app.options.credential.getAccessToken()
+    .then(()=>{console.info('Staging service account authenticated');return firestore.doc('hubConfig/platform').get()})
     .then(()=>console.info('Staging Firestore read verified'))
-    .catch(()=>console.warn('Staging Firestore read failed'));
+    .catch(err=>{
+      const reason=['invalid_grant','Invalid JWT Signature','invalid_client','PERMISSION_DENIED','NOT_FOUND','UNAVAILABLE','disabled','unauthorized_client','invalid_scope'].find(label=>String(err.message).includes(label));
+      console.warn('Staging verification failed',reason || 'unknown',Number.isInteger(err.code)?err.code:'');
+    });
  }
 }catch(e){console.warn('Firebase Admin is not configured:')}
 
