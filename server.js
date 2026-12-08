@@ -2,16 +2,21 @@ if(process.env.NODE_ENV==='production'&&(process.env.FIRESTORE_EMULATOR_HOST||pr
 const express=require('express');const http=require('http');const cors=require('cors');const{Server}=require('socket.io');
 let adminAuth=null,firestore=null,FieldValue=null;
 try{
+ const staging=process.env.FIREBASE_PROJECT_ID==='gamehub-staging';
+ const key=process.env.FIREBASE_PRIVATE_KEY || (staging && process.env.private_key);
  const{initializeApp,getApps,cert}=require('firebase-admin/app');
  const{getAuth}=require('firebase-admin/auth');
  const{getFirestore}=require('firebase-admin/firestore');
  if(process.env.NODE_ENV!=='production' && process.env.FIREBASE_PROJECT_ID==='demo-gamehub' && process.env.FIREBASE_AUTH_EMULATOR_HOST==='127.0.0.1:9099' && process.env.FIRESTORE_EMULATOR_HOST==='127.0.0.1:8080'){
   const app=initializeApp({projectId:'demo-gamehub'});adminAuth=getAuth(app);firestore=getFirestore(app);FieldValue=require('firebase-admin/firestore').FieldValue;
- }else if(process.env.FIREBASE_PROJECT_ID&&process.env.FIREBASE_CLIENT_EMAIL&&process.env.FIREBASE_PRIVATE_KEY){
-  const app=getApps()[0]||initializeApp({credential:cert({projectId:process.env.FIREBASE_PROJECT_ID,clientEmail:process.env.FIREBASE_CLIENT_EMAIL,privateKey:process.env.FIREBASE_PRIVATE_KEY.replace(/\\n/g,'\n')})});
+ }else if(process.env.FIREBASE_PROJECT_ID&&process.env.FIREBASE_CLIENT_EMAIL&&key){
+  const app=getApps()[0]||initializeApp({credential:cert({projectId:process.env.FIREBASE_PROJECT_ID,clientEmail:process.env.FIREBASE_CLIENT_EMAIL,privateKey:key.trim().replace(/^"|"$/g,'').replace(/\\n/g,'\n')})});
   adminAuth=getAuth(app);firestore=getFirestore(app);FieldValue=require('firebase-admin/firestore').FieldValue;
+  if(staging) firestore.collection('players').limit(1).select().get()
+    .then(()=>console.info('Staging Firestore read verified'))
+    .catch(()=>console.warn('Staging Firestore read failed'));
  }
-}catch(e){console.warn('Firebase Admin is not configured:',e.message)}
+}catch(e){console.warn('Firebase Admin is not configured:')}
 
 const app=express();const origins=(process.env.CLIENT_ORIGIN || 'http://localhost:5173,https://game-app-eight-lilac.vercel.app').split(',').map(x=>x.trim());app.use(cors({origin:origins}));app.get('/health',(_q,s)=>s.json({ok:true,service:'game-server',firebaseConfigured:Boolean(adminAuth&&firestore)}));const server=http.createServer(app);
 const io=new Server(server,{maxHttpBufferSize:65536,allowRequest:(req,done)=>done(null,!req.headers.origin||origins.includes(req.headers.origin)),cors:{origin:origins,methods:['GET','POST']}});
