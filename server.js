@@ -86,7 +86,7 @@ s.on('disconnect',reason=>{
  for(const r of rooms.values()){
   const seat=player(r,s.id);
   if(!seat)continue;
-  if(seat.resume && ['transport close','transport error','ping timeout'].includes(reason)){
+  if(seat.resume && ['transport close','transport error','ping timeout','forced close'].includes(reason)){
    const oldId=s.id;
    seat.pending=setTimeout(()=>{
     if(rooms.get(r.id)===r && seat.id===oldId && r.players.includes(seat))leaveSeat(r,oldId);
@@ -99,11 +99,13 @@ const resume=s.handshake.auth?.seat;
 if(typeof resume==='string' && /^[a-f0-9]{64}$/.test(resume)){
  let restored=false;
  for(const r of rooms.values()){
-  const seat=r.players.find(p=>p.pending && p.resume===resume && p.uid===(s.data.uid||null));
+  const seat=r.players.find(p=>p.resume===resume && p.uid===(s.data.uid||null));
   if(!seat)continue;
+  const previous=io.sockets.sockets.get(seat.id);
   clearTimeout(seat.pending);
   delete seat.pending;
   seat.id=s.id;
+  if(previous && previous!==s)previous.disconnect(true);
   s.join(r.id);
   issueSeat(r,seat);
   s.emit('roomJoined',{roomId:r.id,game:r.game,slot:seat.slot,color:seat.color,symbol:seat.symbol});
