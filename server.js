@@ -78,6 +78,26 @@ s.on('make-move',({roomId,index})=>{const r=rooms.get(rid(roomId)),p=r&&player(r
 s.on('game-action',({roomId,action,payload={}})=>{const r=rooms.get(rid(roomId)),p=r&&player(r,s.id);if(!r||!p)return;if(r.game==='connect4')c4(r,p,action,payload);broadcast(r)});
 s.on('rematch',({roomId})=>{const r=rooms.get(rid(roomId));if(!r||!player(r,s.id)||r.players.length<2||r.status!=='finished')return;clearTimeout(r.advanceTimer);reset(r);broadcast(r)});
 s.on('chat-message',({roomId,text:msg})=>{const r=rooms.get(rid(roomId)),p=r&&player(r,s.id),m=String(msg||'').trim().slice(0,300);if(!r||!p||!m)return;const x={id:Date.now()+Math.random(),name:p.name,color:p.color,text:m,at:new Date().toISOString()};recordActivity('chat',p.name+' sent a message in '+r.id,r.game);r.messages.push(x);if(r.messages.length>50)r.messages.shift();io.to(r.id).emit('chat-message',x)});
+s.on('voice-relay-join', ({roomId,targetId}, ack) => {
+ const r=rooms.get(rid(roomId));
+ if(typeof ack!=='function')return;
+ if(!r || targetId===s.id || !player(r,s.id) || !player(r,targetId))return ack(false);
+ s.data.voiceTarget=targetId;
+ ack(true);
+});
+s.on('voice-relay-leave',()=>{delete s.data.voiceTarget});
+s.on('voice-frame',({roomId,targetId,frame})=>{
+ const r=rooms.get(rid(roomId)), target=io.sockets.sockets.get(targetId);
+ if(!r || !target || s.data.voiceTarget!==targetId || target.data.voiceTarget!==s.id ||
+    !player(r,s.id) || !player(r,targetId) || !Buffer.isBuffer(frame) || frame.length!==5120)return;
+ target.volatile.emit('voice-frame',{fromId:s.id,frame});
+});
+s.on('voice-ice', ({roomId}, reply) => {
+ if(typeof reply !== 'function')return;
+ const r=rooms.get(rid(roomId));
+ if(!r || !player(r,s.id))return reply({error:'Join a room first'});
+ reply({servers:require('./src/hub/ice').iceServers(s.data.uid || s.id)});
+});
 s.on('voice-signal',({roomId,targetId,data})=>{const r=rooms.get(rid(roomId));if(r&&player(r,s.id)&&player(r,targetId))io.to(targetId).emit('voice-signal',{fromId:s.id,data})});
 function leaveSeat(r,oldId){
  r.players=r.players.filter(p=>p.id!==oldId);if(r.reserved){hub.queue.cancel(s.data.uid);clearTimeout(r.joinTimer);for(const p of r.players){io.sockets.sockets.get(p.id)?.leave(r.id);io.to(p.id).emit('playerLeft');}clearTimeout(r.advanceTimer);rooms.delete(r.id);return}if(!r.players.length){clearTimeout(r.advanceTimer);rooms.delete(r.id);return}Object.assign(r.players[0],{slot:0,symbol:'X',color:COLORS[0]});r.status='waiting';r.winner=null;r.round=1;r.scores=[];clearTimeout(r.advanceTimer);if(r.game==='ttt'){r.board=empty(9);r.turn='X';r.draw=false}if(r.game==='connect4'){r.board=empty(42);r.turn=0;r.draw=false}io.to(r.id).emit('playerLeft');broadcast(r);
