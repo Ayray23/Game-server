@@ -1,10 +1,12 @@
 const { requireThat } = require('./rooms');
 const { FieldValue } = require('firebase-admin/firestore');
+const { recordSeason } = require('./seasons');
 async function recordOutcome(store, session) {
   const {
     id,
     game,
     players,
+    mode,
     outcome: { winnerUid },
   } = session;
   requireThat(
@@ -13,7 +15,7 @@ async function recordOutcome(store, session) {
   );
   const match = store.collection('matches').doc(id);
   return store.runTransaction(async (tx) => {
-    if ((await tx.get(match)).exists) return;
+    if ((await tx.get(match)).exists) return false;
     tx.create(match, {
       game,
       playerUids: players,
@@ -35,6 +37,9 @@ async function recordOutcome(store, session) {
         { merge: true },
       );
     }
+    if (mode === 'ranked')
+      recordSeason(tx, store, { game, players, winnerUid });
+    return true;
   });
 }
 module.exports = { recordOutcome };

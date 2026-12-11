@@ -1,6 +1,8 @@
 'use strict';
 const { createHash } = require('node:crypto');
 const { requireThat, shortText } = require('./rooms');
+const { push, markDelivered, publicMessage } = require('./notifications');
+const { requireUnmuted } = require('./moderation');
 function pairId(a, b) {
   return createHash('sha256')
     .update(JSON.stringify([a, b].sort()))
@@ -45,12 +47,20 @@ function installSocial({
   rooms,
   connections,
   voice,
+  count = () => {},
 }) {
   const profiles = store.collection('hubProfiles'),
     handles = store.collection('hubHandles'),
     edges = store.collection('hubEdges');
   const own = profiles.doc(uid);
-  require('./groups').installGroups({ uid, store, action, notify, pairId });
+  require('./groups').installGroups({
+    uid,
+    store,
+    action,
+    notify,
+    pairId,
+    count,
+  });
   const peer = (target) => {
     requireThat(
       typeof target === 'string' &&
@@ -129,7 +139,7 @@ function installSocial({
   });
   action('social:change', async ({ target, verb }) => {
     const ref = peer(target);
-    await store.runTransaction(async (tx) => {
+    const requestedAt = await store.runTransaction(async (tx) => {
       const [snap, user, me] = await tx.getAll(ref, profiles.doc(target), own);
       requireThat(user.exists && me.exists, 'Both players need a hub profile');
       requireThat(
@@ -142,8 +152,17 @@ function installSocial({
         target,
         verb,
       );
+      // Identifies one request, so a later request notifies again.
+      if (verb === 'request') next.requestedAt = Date.now();
       tx.set(ref, next, { merge: true });
+      return next.requestedAt || 0;
     });
+    if (verb === 'request' || verb === 'accept')
+      await push(store, notify, target, {
+        type: verb === 'request' ? 'friend-request' : 'friend-accept',
+        from: uid,
+        key: requestedAt,
+      });
     if (verb === 'block' || verb === 'remove') voice.endBetween(uid, target);
     refresh(target);
   });
@@ -198,8 +217,10 @@ function installSocial({
     const content = invite
       ? 'Join my party with code ' + rooms.member(uid).code
       : shortText(text, 1000);
-    await conversation(target, async (tx, ref, edge) => {
-      const doc = ref.collection('messages').doc(pairId(uid, requestId));
+    await requireUnmuted(store, uid);
+    const messageId = pairId(uid, requestId);
+    const sent = await conversation(target, async (tx, ref, edge) => {
+      const doc = ref.collection('messages').doc(messageId);
       if ((await tx.get(doc)).exists) return;
       tx.create(doc, { uid, text: content, at: Date.now() });
       tx.set(
@@ -207,8 +228,26 @@ function installSocial({
         { unread: { [target]: (edge.unread?.[target] || 0) + 1 } },
         { merge: true },
       );
+      return true;
     });
+    if (sent) {
+      count('directMessages');
+      await push(store, notify, target, {
+        type: 'dm',
+        from: uid,
+        ref: messageId,
+        key: messageId,
+      });
+    }
     refresh(target);
+  });
+  action('dm:delivered', async ({ target, ids, deviceId }) => {
+    const marked = await conversation(target, (tx, ref) =>
+      markDelivered(tx, ref.collection('messages'), uid, ids, deviceId),
+    );
+    for (const m of marked)
+      notify(m.author, 'dm:receipt', { id: m.id, uid, at: m.at });
+    return marked.length;
   });
   action('dm:history', async ({ target, before }) => {
     let changed = false;
@@ -227,13 +266,10 @@ function installSocial({
           { merge: true },
         );
       }
-      return docs.docs
-        .reverse()
-        .map((d) => ({
-          id: d.id,
-          ...d.data(),
-          read: (edge.readAt?.[target] || 0) >= d.get('at'),
-        }));
+      return docs.docs.reverse().map((d) => ({
+        ...publicMessage(d),
+        read: (edge.readAt?.[target] || 0) >= d.get('at'),
+      }));
     });
     if (changed) refresh(target);
     return rows;

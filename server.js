@@ -1,5 +1,6 @@
 if(process.env.NODE_ENV==='production'&&(process.env.FIRESTORE_EMULATOR_HOST||process.env.FIREBASE_AUTH_EMULATOR_HOST))throw new Error('Emulator configuration in production');
 const express=require('express');const http=require('http');const cors=require('cors');const{Server}=require('socket.io');
+const{recordSeason}=require('./src/hub/seasons');
 let adminAuth=null,firestore=null,FieldValue=null;
 try{
  const staging=process.env.FIREBASE_PROJECT_ID==='gamehub-staging';
@@ -36,6 +37,9 @@ const rooms=new Map();const activity=[];const recordActivity=(type,text,game=nul
 const tttWin=b=>{for(const[a,c,d]of[[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]])if(b[a]&&b[a]===b[c]&&b[a]===b[d])return b[a];return null};
 async function persistResult(r,winnerSlot){
  if(!firestore||!r.players.length)return;
+ // One account in both seats must not earn results.
+ const uids=r.players.map(p=>p.uid).filter(Boolean);
+ if(new Set(uids).size!==uids.length)return;
  try{
   const batch=firestore.batch();
   const winnerUid=Number.isInteger(winnerSlot)?r.players[winnerSlot]?.uid||null:null;
@@ -49,12 +53,14 @@ async function persistResult(r,winnerSlot){
   }
   const match=firestore.collection('matches').doc();
   batch.set(match,{game:r.game,roomId:r.id,round:r.round,playerUids:r.players.map(p=>p.uid).filter(Boolean),winnerUid,result:Number.isInteger(winnerSlot)?'win':'draw',createdAt:FieldValue.serverTimestamp()});
+  if(r.mode==='ranked')recordSeason(batch,firestore,{game:r.game,players:uids,winnerUid});
   await batch.commit();
+  hub.analytics.count('matches_'+r.game);
  }catch(e){console.error('Failed to persist match result:',e.message)}
 }
-function reserveLegacy(game,uids){
+function reserveLegacy(game,uids,mode){
  let id;do{id=require('node:crypto').randomBytes(4).toString('hex').toUpperCase();}while(rooms.has(id));
- const r=room(id,game);r.reserved=new Set(uids);rooms.set(id,r);
+ const r=room(id,game);r.reserved=new Set(uids);r.mode=mode;rooms.set(id,r);
  const release=()=>{clearTimeout(r.joinTimer);if(!r.players.length)rooms.delete(id);};
  r.joinTimer=setTimeout(()=>{if(r.players.length<2){for(const p of r.players){io.sockets.sockets.get(p.id)?.leave(id);io.to(p.id).emit('errorMessage','Match join timed out.');}rooms.delete(id);hub.queue.cancel(uids[0]);}},60000).unref();
  return {roomId:id,release};
@@ -67,38 +73,39 @@ function finish(r,winnerSlot=null){if(r.status==='finished')return;r.winner=Numb
 function reset(r){r.winner=null;r.round+=1;r.status='playing';if(r.game==='ttt')Object.assign(r,{board:empty(9),turn:'X',draw:false});if(r.game==='connect4')Object.assign(r,{board:empty(42),turn:0,draw:false})}
 function c4(r,p,a,x){if(r.status!=='playing'||r.turn!==p.slot||a!=='drop')return;const col=Number(x.col);if(!Number.isInteger(col)||col<0||col>6)return;let placed=false;for(let row=5;row>=0;row--){const i=row*7+col;if(r.board[i]===null){r.board[i]=p.slot;placed=true;break}}if(!placed)return;const b=r.board,s=p.slot;for(let row=0;row<6;row++)for(let col2=0;col2<7;col2++)if(b[row*7+col2]===s)for(const[dr,dc]of[[1,0],[0,1],[1,1],[1,-1]]){let n=1;for(let k=1;k<4;k++){const rr=row+dr*k,cc=col2+dc*k;if(rr>=0&&rr<6&&cc>=0&&cc<7&&b[rr*7+cc]===s)n++;else break}if(n>=4){finish(r,s);return}}if(b.every(cell=>cell!==null)){r.draw=true;finish(r,null)}else r.turn=1-r.turn}
 io.on('connection',s=>{
+const on=(event,handler)=>s.on(event,(...args)=>{try{handler(...args)}catch(e){console.warn('Rejected '+event+' request:',e.message)}});
  function issueSeat(r,p){
   if(r.reserved || !s.handshake.auth?.recoverSeat)return;
   p.resume=require('node:crypto').randomBytes(32).toString('hex');
   s.emit('seatKey',p.resume);
  }
- let count=0,windowStart=Date.now();s.use(([event,payload],next)=>{if(Date.now()-windowStart>10000){windowStart=Date.now();count=0}if(++count>120||!payload||typeof payload!=='object'||Array.isArray(payload)||payload.payload===null)return;next()});s.on('createRoom',({roomId,name:n,game='ttt'})=>{const id=rid(roomId);if(!/^[A-Z0-9]{4,8}$/.test(id)||!Object.hasOwn(MAX,game))return s.emit('errorMessage','Invalid room or game.');if([...rooms.values()].some(r=>player(r,s.id)))return s.emit('errorMessage','Already in a room.');if(rooms.has(id))return s.emit('errorMessage','That room already exists.');const r=room(id,game),p={id:s.id,uid:s.data.uid||null,name:name(n,'Player 1'),slot:0,color:COLORS[0],symbol:'X'};r.players.push(p);r.scores[0]=0;rooms.set(id,r);recordActivity('room',p.name+' created a '+game+' room',game);s.join(id);issueSeat(r,p);s.emit('roomCreated',{roomId:id,game,slot:0,color:p.color,symbol:p.symbol});broadcast(r)});
-s.on('joinRoom',({roomId,name:n,game})=>{const id=rid(roomId),r=rooms.get(id);if(!r||(r.reserved&&(!r.reserved.has(s.data.uid)||r.players.some(p=>p.uid===s.data.uid))))return s.emit('errorMessage','Room not found.');if([...rooms.values()].some(r=>player(r,s.id)))return s.emit('errorMessage','Already in a room.');if(game&&game!==r.game)return s.emit('errorMessage','Wrong game for this room.');if(r.players.length>=MAX[r.game])return s.emit('errorMessage','Room is full.');const slot=r.players.length,p={id:s.id,uid:s.data.uid||null,name:name(n,'Player '+(slot+1)),slot,color:COLORS[slot],symbol:slot?'O':'X',ships:[],shots:[],incomingShots:[],ready:false};r.players.push(p);r.scores[slot]=0;recordActivity('join',p.name+' joined '+r.game+' room '+r.id,r.game);s.join(id);issueSeat(r,p);if(r.players.length>=2){clearTimeout(r.joinTimer);r.status='playing'};s.emit('roomJoined',{roomId:id,game:r.game,slot,color:p.color,symbol:p.symbol});broadcast(r)});
-s.on('make-move',({roomId,index})=>{const r=rooms.get(rid(roomId)),p=r&&player(r,s.id);if(!r||r.game!=='ttt'||r.status!=='playing'||!p||p.symbol!==r.turn||!Number.isInteger(index)||index<0||index>8||r.board[index])return;r.board[index]=p.symbol;const w=tttWin(r.board);if(w){finish(r,p.slot)}else if(r.board.every(Boolean)){r.draw=true;finish(r,null)}else {r.turn=r.turn==='X'?'O':'X';broadcast(r)}});
-s.on('game-action',({roomId,action,payload={}})=>{const r=rooms.get(rid(roomId)),p=r&&player(r,s.id);if(!r||!p)return;if(r.game==='connect4')c4(r,p,action,payload);broadcast(r)});
-s.on('rematch',({roomId})=>{const r=rooms.get(rid(roomId));if(!r||!player(r,s.id)||r.players.length<2||r.status!=='finished')return;clearTimeout(r.advanceTimer);reset(r);broadcast(r)});
-s.on('chat-message',({roomId,text:msg})=>{const r=rooms.get(rid(roomId)),p=r&&player(r,s.id),m=String(msg||'').trim().slice(0,300);if(!r||!p||!m)return;const x={id:Date.now()+Math.random(),name:p.name,color:p.color,text:m,at:new Date().toISOString()};recordActivity('chat',p.name+' sent a message in '+r.id,r.game);r.messages.push(x);if(r.messages.length>50)r.messages.shift();io.to(r.id).emit('chat-message',x)});
-s.on('voice-relay-join', ({roomId,targetId}, ack) => {
+ let count=0,windowStart=Date.now();s.use(([event,payload],next)=>{if(Date.now()-windowStart>10000){windowStart=Date.now();count=0}if(++count>120||!payload||typeof payload!=='object'||Array.isArray(payload)||payload.payload===null)return;next()});on('createRoom',({roomId,name:n,game='ttt'})=>{const id=rid(roomId);if(!/^[A-Z0-9]{4,8}$/.test(id)||!Object.hasOwn(MAX,game))return s.emit('errorMessage','Invalid room or game.');if([...rooms.values()].some(r=>player(r,s.id)))return s.emit('errorMessage','Already in a room.');if(rooms.has(id))return s.emit('errorMessage','That room already exists.');const r=room(id,game),p={id:s.id,uid:s.data.uid||null,name:name(n,'Player 1'),slot:0,color:COLORS[0],symbol:'X'};r.players.push(p);r.scores[0]=0;rooms.set(id,r);recordActivity('room',p.name+' created a '+game+' room',game);s.join(id);issueSeat(r,p);s.emit('roomCreated',{roomId:id,game,slot:0,color:p.color,symbol:p.symbol});broadcast(r)});
+on('joinRoom',({roomId,name:n,game})=>{const id=rid(roomId),r=rooms.get(id);if(!r||(r.reserved&&(!r.reserved.has(s.data.uid)||r.players.some(p=>p.uid===s.data.uid))))return s.emit('errorMessage','Room not found.');if([...rooms.values()].some(r=>player(r,s.id)))return s.emit('errorMessage','Already in a room.');if(game&&game!==r.game)return s.emit('errorMessage','Wrong game for this room.');if(r.players.length>=MAX[r.game])return s.emit('errorMessage','Room is full.');const slot=r.players.length,p={id:s.id,uid:s.data.uid||null,name:name(n,'Player '+(slot+1)),slot,color:COLORS[slot],symbol:slot?'O':'X',ships:[],shots:[],incomingShots:[],ready:false};r.players.push(p);r.scores[slot]=0;recordActivity('join',p.name+' joined '+r.game+' room '+r.id,r.game);s.join(id);issueSeat(r,p);if(r.players.length>=2){clearTimeout(r.joinTimer);r.status='playing'};s.emit('roomJoined',{roomId:id,game:r.game,slot,color:p.color,symbol:p.symbol});broadcast(r)});
+on('make-move',({roomId,index})=>{const r=rooms.get(rid(roomId)),p=r&&player(r,s.id);if(!r||r.game!=='ttt'||r.status!=='playing'||!p||p.symbol!==r.turn||!Number.isInteger(index)||index<0||index>8||r.board[index])return;r.board[index]=p.symbol;const w=tttWin(r.board);if(w){finish(r,p.slot)}else if(r.board.every(Boolean)){r.draw=true;finish(r,null)}else {r.turn=r.turn==='X'?'O':'X';broadcast(r)}});
+on('game-action',({roomId,action,payload={}})=>{const r=rooms.get(rid(roomId)),p=r&&player(r,s.id);if(!r||!p)return;if(r.game==='connect4')c4(r,p,action,payload);broadcast(r)});
+on('rematch',({roomId})=>{const r=rooms.get(rid(roomId));if(!r||!player(r,s.id)||r.players.length<2||r.status!=='finished')return;clearTimeout(r.advanceTimer);reset(r);broadcast(r)});
+on('chat-message',({roomId,text:msg})=>{const r=rooms.get(rid(roomId)),p=r&&player(r,s.id),m=String(msg||'').trim().slice(0,300);if(!r||!p||!m)return;const x={id:Date.now()+Math.random(),name:p.name,color:p.color,text:m,at:new Date().toISOString()};recordActivity('chat',p.name+' sent a message in '+r.id,r.game);r.messages.push(x);if(r.messages.length>50)r.messages.shift();io.to(r.id).emit('chat-message',x)});
+on('voice-relay-join', ({roomId,targetId}, ack) => {
  const r=rooms.get(rid(roomId));
  if(typeof ack!=='function')return;
  if(!r || targetId===s.id || !player(r,s.id) || !player(r,targetId))return ack(false);
  s.data.voiceTarget=targetId;
  ack(true);
 });
-s.on('voice-relay-leave',()=>{delete s.data.voiceTarget});
-s.on('voice-frame',({roomId,targetId,frame})=>{
+on('voice-relay-leave',()=>{delete s.data.voiceTarget});
+on('voice-frame',({roomId,targetId,frame})=>{
  const r=rooms.get(rid(roomId)), target=io.sockets.sockets.get(targetId);
  if(!r || !target || s.data.voiceTarget!==targetId || target.data.voiceTarget!==s.id ||
     !player(r,s.id) || !player(r,targetId) || !Buffer.isBuffer(frame) || frame.length!==5120)return;
  target.volatile.emit('voice-frame',{fromId:s.id,frame});
 });
-s.on('voice-ice', ({roomId}, reply) => {
+on('voice-ice', ({roomId}, reply) => {
  if(typeof reply !== 'function')return;
  const r=rooms.get(rid(roomId));
  if(!r || !player(r,s.id))return reply({error:'Join a room first'});
  reply({servers:require('./src/hub/ice').iceServers(s.data.uid || s.id)});
 });
-s.on('voice-signal',({roomId,targetId,data})=>{const r=rooms.get(rid(roomId));if(r&&player(r,s.id)&&player(r,targetId))io.to(targetId).emit('voice-signal',{fromId:s.id,data})});
+on('voice-signal',({roomId,targetId,data})=>{const r=rooms.get(rid(roomId));if(r&&player(r,s.id)&&player(r,targetId))io.to(targetId).emit('voice-signal',{fromId:s.id,data})});
 function leaveSeat(r,oldId){
  r.players=r.players.filter(p=>p.id!==oldId);if(r.reserved){hub.queue.cancel(s.data.uid);clearTimeout(r.joinTimer);for(const p of r.players){io.sockets.sockets.get(p.id)?.leave(r.id);io.to(p.id).emit('playerLeft');}clearTimeout(r.advanceTimer);rooms.delete(r.id);return}if(!r.players.length){clearTimeout(r.advanceTimer);rooms.delete(r.id);return}Object.assign(r.players[0],{slot:0,symbol:'X',color:COLORS[0]});r.status='waiting';r.winner=null;r.round=1;r.scores=[];clearTimeout(r.advanceTimer);if(r.game==='ttt'){r.board=empty(9);r.turn='X';r.draw=false}if(r.game==='connect4'){r.board=empty(42);r.turn=0;r.draw=false}io.to(r.id).emit('playerLeft');broadcast(r);
 }

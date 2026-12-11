@@ -60,12 +60,10 @@ function installAdmin({
         name: r.name,
         members: r.members.length,
       })),
-      games: registry
-        .catalog()
-        .map((g) => ({
-          ...g,
-          available: settings.games?.[g.id] !== false && g.available,
-        })),
+      games: registry.catalog().map((g) => ({
+        ...g,
+        available: settings.games?.[g.id] !== false && g.available,
+      })),
       matches: queue.sessions.size,
       maintenance: settings.maintenance,
     };
@@ -110,7 +108,8 @@ function installAdmin({
       typeof id === 'string' && /^[\w-]+$/.test(id),
       'Invalid report',
     );
-    await reports.doc(id).update({ open: false });
+    // Drops any copied private message once the report is closed.
+    await reports.doc(id).update({ open: false, text: '' });
     await record('resolve', id);
   });
   admin('game', async ({ id, enabled }) => {

@@ -236,7 +236,7 @@ function withLegacyMatches(reserve) {
       matchmaking: { players: 2, teamSize: 1, ratingWindow: 150 },
     });
     entry.adapter = {
-      create: ({ teams }) => reserve(id, teams.flat()),
+      create: ({ teams, mode }) => reserve(id, teams.flat(), mode),
       input: () => {
         throw Error('Use the registered game input handler');
       },

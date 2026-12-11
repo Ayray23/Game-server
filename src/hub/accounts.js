@@ -1,4 +1,6 @@
 const { requireThat } = require('./rooms');
+const { eraseSeasons } = require('./seasons');
+const { FieldValue } = require('firebase-admin/firestore');
 function deletionWorker({ store, auth, onDisable }) {
   const jobs = store.collection('hubDeletionJobs'),
     running = new Set();
@@ -12,28 +14,40 @@ function deletionWorker({ store, auth, onDisable }) {
         if (e.code !== 'auth/user-not-found') throw e;
       }
       onDisable(uid);
-      for (const collection of ['hubEdges', 'hubGroups']) {
-        const docs = await store
-          .collection(collection)
-          .where('members', 'array-contains', uid)
+      const edges = await store
+        .collection('hubEdges')
+        .where('members', 'array-contains', uid)
+        .get();
+      for (const d of edges.docs) await store.recursiveDelete(d.ref);
+      // `former` covers groups the player left before deleting the account.
+      for (const field of ['members', 'former']) {
+        const groups = await store
+          .collection('hubGroups')
+          .where(field, 'array-contains', uid)
           .get();
-        for (const d of docs.docs) {
-          if (collection === 'hubEdges') {
-            await store.recursiveDelete(d.ref);
-            continue;
+        for (const d of groups.docs) {
+          const messages = await d.ref.collection('messages').get();
+          for (const m of messages.docs) {
+            if (m.get('uid') === uid) await m.ref.delete();
+            else if (m.get('delivered')?.[uid])
+              await m.ref.update({ ['delivered.' + uid]: FieldValue.delete() });
           }
-          const messages = await d.ref
-            .collection('messages')
-            .where('uid', '==', uid)
-            .get();
-          for (const m of messages.docs) await m.ref.delete();
           await d.ref.update({
-            members: require('firebase-admin/firestore').FieldValue.arrayRemove(
-              uid,
-            ),
+            members: FieldValue.arrayRemove(uid),
+            former: FieldValue.arrayRemove(uid),
           });
         }
       }
+      // Reports stay for moderators; the copied message text does not.
+      const reported = await store
+        .collection('hubReports')
+        .where('target', '==', uid)
+        .get();
+      for (const d of reported.docs)
+        if (d.get('type') === 'message') await d.ref.update({ text: '' });
+      await store.recursiveDelete(store.collection('hubInboxes').doc(uid));
+      await store.collection('hubMutes').doc(uid).delete();
+      await eraseSeasons(store, uid);
       const ref = store.collection('hubProfiles').doc(uid);
       await store.runTransaction(async (tx) => {
         const p = await tx.get(ref);

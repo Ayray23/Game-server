@@ -1,13 +1,18 @@
 'use strict';
 const { Rooms, requireThat } = require('./rooms');
 const { EVENTS } = require('./protocol');
-const { installSocial } = require('./social');
+const { installSocial, pairId } = require('./social');
+const { installNotifications } = require('./notifications');
+const { installSeasons, seasonPoints } = require('./seasons');
+const { installModeration, requireUnmuted } = require('./moderation');
+const { createAnalytics } = require('./analytics');
 function attachHub(io, { verify, store, auth, reserve, grace = 60000 }) {
   const ns = io.of('/hub'),
     rooms = new Rooms(),
     timers = new Map(),
     connections = new Map(),
-    budgets = new Map();
+    budgets = new Map(),
+    analytics = createAnalytics(store);
   const userChannel = (uid) => 'user:' + uid;
   const notify = (uid, event, data) =>
     ns.to(userChannel(uid)).emit(event, data);
@@ -76,6 +81,7 @@ function attachHub(io, { verify, store, auth, reserve, grace = 60000 }) {
       exp * 1000 - Date.now(),
     );
     socket.join(userChannel(uid));
+    analytics.count('connections');
     connections.set(uid, (connections.get(uid) || 0) + 1);
     clearTimeout(timers.get(uid));
     timers.delete(uid);
@@ -150,9 +156,10 @@ function attachHub(io, { verify, store, auth, reserve, grace = 60000 }) {
       rooms: rooms.discover(),
       admin: admin === true,
     }));
-    action(EVENTS.CREATE_ROOM, (d) =>
-      announce(rooms.create(uid, name || 'Player', d)),
-    );
+    action(EVENTS.CREATE_ROOM, (d) => {
+      announce(rooms.create(uid, name || 'Player', d));
+      analytics.count('partiesCreated');
+    });
     action(EVENTS.JOIN_ROOM, (d) =>
       announce(rooms.join(uid, name || 'Player', d)),
     );
@@ -161,7 +168,8 @@ function attachHub(io, { verify, store, auth, reserve, grace = 60000 }) {
       notify(uid, EVENTS.ROOM_STATE, null);
     });
     action(EVENTS.READY, (d) => announce(rooms.ready(uid, d.ready)));
-    action(EVENTS.CHAT, (d) => {
+    action(EVENTS.CHAT, async (d) => {
+      if (store) await requireUnmuted(store, uid);
       const r = rooms.chat(uid, d.text);
       for (const member of r.members)
         notify(member.uid, 'hub:room:delta', {
@@ -181,12 +189,10 @@ function attachHub(io, { verify, store, auth, reserve, grace = 60000 }) {
       notify(target, EVENTS.ROOM_STATE, null);
     });
     action('game:list', () =>
-      registry
-        .catalog()
-        .map((g) => ({
-          ...g,
-          available: g.available && settings.games?.[g.id] !== false,
-        })),
+      registry.catalog().map((g) => ({
+        ...g,
+        available: g.available && settings.games?.[g.id] !== false,
+      })),
     );
     action('match:queue', async ({ game, mode, party }) => {
       requireThat(settings.games?.[game] !== false, 'Game unavailable');
@@ -201,13 +207,10 @@ function attachHub(io, { verify, store, auth, reserve, grace = 60000 }) {
         );
         members = players.map((p) => p.uid);
       }
+      // Ranked pairing uses this season's points for the chosen game.
       const rating =
-        mode === 'ranked' && store
-          ? Number(
-              (await store.collection('players').doc(uid).get()).get(
-                'points',
-              ) || 0,
-            )
+        mode === 'ranked' && store && registry.entries.has(game)
+          ? await seasonPoints(store, game, uid)
           : 0;
       return queue.enqueue(members, game, mode, rating);
     });
@@ -223,7 +226,8 @@ function attachHub(io, { verify, store, auth, reserve, grace = 60000 }) {
       }
       if (session.outcome) {
         requireThat(store, 'Result storage unavailable');
-        await require('./results').recordOutcome(store, session);
+        if (await require('./results').recordOutcome(store, session))
+          analytics.count('matches_' + session.game);
         if (queue.sessions.get(id) === session) queue.cancel(uid);
       }
     });
@@ -237,7 +241,22 @@ function attachHub(io, { verify, store, auth, reserve, grace = 60000 }) {
         uptime: Math.floor(process.uptime()),
       };
     });
-    if (store)
+    if (store) {
+      installNotifications({ uid, store, action, notify });
+      installSeasons({ uid, store, action });
+      installModeration({
+        uid,
+        claims: socket.data.claims,
+        store,
+        action,
+        notify,
+        pairId,
+        count: analytics.count,
+      });
+      action('admin:analytics', ({ days }) => {
+        requireThat(admin === true, 'Administrator access required');
+        return analytics.history(days);
+      });
       socket.data.canCall = installSocial({
         uid,
         store,
@@ -246,7 +265,9 @@ function attachHub(io, { verify, store, auth, reserve, grace = 60000 }) {
         rooms,
         connections,
         voice,
+        count: analytics.count,
       });
+    }
     if (store && auth)
       require('./admin').installAdmin({
         action,
@@ -289,7 +310,9 @@ function attachHub(io, { verify, store, auth, reserve, grace = 60000 }) {
   return {
     rooms,
     queue,
+    analytics,
     close() {
+      analytics.close();
       deletion?.close();
       stopConfig?.();
       clearInterval(sweep);
