@@ -48,6 +48,7 @@ function deletionWorker({ store, auth, onDisable }) {
       await store.recursiveDelete(store.collection('hubInboxes').doc(uid));
       await store.collection('hubMutes').doc(uid).delete();
       await eraseSeasons(store, uid);
+      await store.collection('xoProgress').doc(uid).delete();
       const ref = store.collection('hubProfiles').doc(uid);
       await store.runTransaction(async (tx) => {
         const p = await tx.get(ref);
