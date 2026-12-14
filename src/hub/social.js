@@ -232,6 +232,8 @@ function installSocial({
     });
     if (sent) {
       count('directMessages');
+      const code = /^Join my X and O game! Room ([A-Z0-9]{6})$/.exec(content)?.[1];
+      if(code) notify(target,'xo:invite',{code,from:uid});
       await push(store, notify, target, {
         type: 'dm',
         from: uid,

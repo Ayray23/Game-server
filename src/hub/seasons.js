@@ -89,6 +89,17 @@ function installSeasons({ uid, store, action }) {
     }));
     return { game, season, leaders };
   });
+  action('season:friends', async data => {
+    const {game, season, players} = pick(data);
+    const links = await store.collection('hubEdges').where('members','array-contains',uid).limit(100).get();
+    const ids = [uid, ...links.docs.filter(d=>d.get('state')==='friends' && !d.get('blocked')?.length)
+      .map(d=>d.get('members').find(id=>id!==uid))];
+    const scores=await store.getAll(...ids.map(id=>players.doc(id)));
+    const profiles=await store.getAll(...ids.map(id=>store.collection('hubProfiles').doc(id)));
+    const leaders=scores.map((d,i)=>({you:d.id===uid,handle:profiles[i].get('handle')||'Player',
+      points:d.get('points')||0,wins:d.get('wins')||0,losses:d.get('losses')||0,draws:d.get('draws')||0}));
+    return {game,season,leaders:leaders.sort((a,b)=>b.points-a.points)};
+  });
   action('season:me', async (data) => {
     const { game, season, players } = pick(data);
     const entry = await players.doc(uid).get();
