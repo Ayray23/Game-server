@@ -18,18 +18,46 @@ function limiter(limit) {
   };
 }
 
-async function findAccount(store,name) {
-  // Older player names were case sensitive and did not have to be unique.
-  const lower=name.toLowerCase();
-  const candidates=new Set();
-  const names=[...new Set([name,lower,lower[0].toUpperCase()+lower.slice(1)])];
-  const players=await store.collection('players').where('username','in',names).limit(2).get();
-  players.docs.forEach(p=>candidates.add(p.id));
-  if(/^[a-z0-9_]{3,24}$/.test(lower)){
-    const claim=await store.collection('hubHandles').doc(lower).get();
-    if(claim.exists)candidates.add(claim.get('uid'));
+const normalize = value => String(value || '').trim().replace(/^@/, '').normalize('NFKC').toLowerCase();
+const indexes = new WeakMap();
+
+// Legacy player names have no normalized field. Cache only name/ID pairs.
+// Always recheck the current profile before using a cached match.
+function legacyNames(store) {
+  const previous = indexes.get(store);
+  if (previous && previous.expires > Date.now()) return previous.promise;
+  const promise = store.collection('players').select('username').get().then(snapshot => {
+    const index = new Map();
+    for (const doc of snapshot.docs) {
+      const key = normalize(doc.get('username'));
+      if (key) index.set(key, index.has(key) ? null : doc.id);
+    }
+    return index;
+  }).catch(error => { indexes.delete(store); throw error; });
+  indexes.set(store, {expires: Date.now() + 300000, promise});
+  return promise;
+}
+
+async function findAccount(store, name) {
+  const lower = normalize(name);
+  if (!lower) return null;
+  const candidates = new Set();
+  const players = store.collection('players');
+  const exact = await players.where('username','==',name.replace(/^@/,'')).limit(2).get();
+  exact.docs.forEach(p => candidates.add(p.id));
+  if (/^[a-z0-9_]{3,24}$/.test(lower)) {
+    const claim = await store.collection('hubHandles').doc(lower).get();
+    if (claim.exists) candidates.add(claim.get('uid'));
   }
-  return candidates.size===1?[...candidates][0]:null;
+  const index = await legacyNames(store);
+  const id = index.get(lower);
+  if (id === null) return null;
+  if (id && !candidates.has(id)) {
+    const current = await players.doc(id).get();
+    if (normalize(current.get('username')) === lower) candidates.add(id);
+  }
+  if (!id && exact.size === 1) index.set(lower,exact.docs[0].id);
+  return candidates.size === 1 ? [...candidates][0] : null;
 }
 
 module.exports=function install(app,auth,store,origins){
@@ -43,7 +71,7 @@ module.exports=function install(app,auth,store,origins){
   app.post('/player/login',limiter(12),json({limit:'4kb'}),async(req,res)=>{
     const fail=()=>res.status(401).json({error:'Invalid credentials'});
     const {username,password,key}=req.body||{};
-    if(typeof username!=='string'||!username.trim()||username.length>24||typeof password!=='string'||!password||typeof key!=='string')return fail();
+    if(typeof username!=='string'||!username.trim()||username.length>25||typeof password!=='string'||!password||typeof key!=='string')return fail();
     if(!emulator&&createHash('sha256').update(key).digest('hex')!==webKeyHash)return res.sendStatus(503);
     try{
       const uid=await findAccount(store,username.trim());
@@ -59,6 +87,7 @@ module.exports=function install(app,auth,store,origins){
       });
       const result=await response.json();
       if(response.status===429||result.error?.message?.startsWith('TOO_MANY_ATTEMPTS'))return res.sendStatus(429);
+      if(!response.ok && !['INVALID_LOGIN_CREDENTIALS','EMAIL_NOT_FOUND','INVALID_PASSWORD','USER_DISABLED'].includes(result.error?.message))return res.sendStatus(503);
       if(!response.ok||!result.idToken||result.localId!==uid||result.mfaPendingCredential)return fail();
       const verified=await auth.verifyIdToken(result.idToken,true);
       if(verified.uid!==uid||verified.firebase.sign_in_provider!=='password')return fail();
