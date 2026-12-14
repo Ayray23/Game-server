@@ -142,6 +142,12 @@ async function run() {
       }, 6000);
       s.on(event, handle);
     });
+  await mine.call('social:change',{target:other.uid,verb:'request'});
+  await other.call('social:change',{target:mine.uid,verb:'accept'});
+  const invite = wait(other.socket, 'xo:invite');
+  await mine.call('dm:send',{target:other.uid,text:'Join my X and O game! Room QA1234',requestId:'test-xo-invite'});
+  assert.equal((await invite).code,'QA1234');
+  assert.equal((await other.call('dm:history',{target:mine.uid}))[0].text,'Join my X and O game! Room QA1234');
   const offered = wait(mine.socket, 'match:offer');
   await mine.call('match:queue', { game: 'ttt', mode: 'ranked' });
   await other.call('match:queue', { game: 'ttt', mode: 'ranked' });
@@ -173,6 +179,16 @@ async function run() {
     const state = await update;
     if (index === 2) assert.equal(state.winner, 0);
   }
+  for(let i=0;i<20;i++){
+    if((await mine.call('season:me',{game:'ttt'})).points===3)break;
+    await new Promise(resolve=>setTimeout(resolve,100));
+  }
+  const friends = await other.call('season:friends',{game:'ttt'});
+  assert.equal(friends.leaders.length,2);
+  assert.equal(friends.leaders[0].points,3);
+  assert.equal(friends.leaders[0].you,false);
+  assert.equal((await mine.call('season:leaderboard',{game:'ttt'})).leaders[0].wins,1);
+  console.log('X and O invite, ranked result and friend standings passed');
   const { initializeApp } = require('firebase-admin/app'),
     { getAuth } = require('firebase-admin/auth'),
     { getFirestore } = require('firebase-admin/firestore');
