@@ -11,5 +11,6 @@ for attempt in {1..60}; do
   if curl -fsS --noproxy '*' http://127.0.0.1:5000/health >/dev/null 2>&1; then break; fi
   sleep 0.25
 done
+node qa/loginNames.cjs
 node qa/emulator.cjs
 if [[ -n "${HUB_BROWSER_TEST:-}" ]]; then bash "$HUB_BROWSER_TEST"; fi

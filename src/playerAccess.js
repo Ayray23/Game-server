@@ -18,46 +18,62 @@ function limiter(limit) {
   };
 }
 
-const normalize = value => String(value || '').trim().replace(/^@/, '').normalize('NFKC').toLowerCase();
-const indexes = new WeakMap();
+const normalize = value => String(value || '').normalize('NFKC').trim()
+  .replace(/^@/, '').replace(/[‘’ʼ]/g, "'").replace(/\s+/g, ' ').toLowerCase();
 
-// Legacy player names have no normalized field. Cache only name/ID pairs.
-// Always recheck the current profile before using a cached match.
-function legacyNames(store) {
+// Some older accounts only have an Auth display name. Keep a private index
+// of name/UID pairs and never use an email from an editable profile.
+const indexes = new WeakMap();
+function legacyNames(store,auth) {
   const previous = indexes.get(store);
-  if (previous && previous.expires > Date.now()) return previous.promise;
-  const promise = store.collection('players').select('username').get().then(snapshot => {
-    const index = new Map();
-    for (const doc of snapshot.docs) {
-      const key = normalize(doc.get('username'));
-      if (key) index.set(key, index.has(key) ? null : doc.id);
+  if(previous && previous.expires>Date.now()) return previous.promise;
+  const promise = (async()=>{
+    const names=new Map();
+    function add(value,id){
+      const key=normalize(value);
+      if(!key)return;
+      names.set(key,names.has(key)&&names.get(key)!==id?null:id);
     }
-    return index;
-  }).catch(error => { indexes.delete(store); throw error; });
-  indexes.set(store, {expires: Date.now() + 300000, promise});
+    const profiles=await store.collection('players').select('username').get();
+    for(const p of profiles.docs)add(p.get('username'),p.id);
+    let cursor;
+    do{
+      const page=await auth.listUsers(500,cursor);
+      for(const user of page.users)if(!user.disabled)add(user.displayName,user.uid);
+      cursor=page.pageToken;
+    }while(cursor);
+    return names;
+  })().catch(err=>{indexes.delete(store);throw err});
+  indexes.set(store,{expires:Date.now()+300000,promise});
   return promise;
 }
 
-async function findAccount(store, name) {
-  const lower = normalize(name);
-  if (!lower) return null;
-  const candidates = new Set();
-  const players = store.collection('players');
-  const exact = await players.where('username','==',name.replace(/^@/,'')).limit(2).get();
-  exact.docs.forEach(p => candidates.add(p.id));
-  if (/^[a-z0-9_]{3,24}$/.test(lower)) {
-    const claim = await store.collection('hubHandles').doc(lower).get();
-    if (claim.exists) candidates.add(claim.get('uid'));
+async function findAccount(store,auth,name){
+  const key=normalize(name);
+  if(!key)return null;
+  const candidates=new Set();
+  const players=store.collection('players');
+  const names=[...new Set([name.replace(/^@/,''),key,key.toUpperCase()])];
+  const exact=await players.where('username','in',names).limit(2).get();
+  for(const p of exact.docs)candidates.add(p.id);
+  if(/^[a-z0-9_]{3,24}$/.test(key)){
+    const handle=await store.collection('hubHandles').doc(key).get();
+    if(handle.exists)candidates.add(handle.get('uid'));
   }
-  const index = await legacyNames(store);
-  const id = index.get(lower);
-  if (id === null) return null;
-  if (id && !candidates.has(id)) {
-    const current = await players.doc(id).get();
-    if (normalize(current.get('username')) === lower) candidates.add(id);
+  const aliases=await store.collection('xoLoginNames').where('name','==',key).limit(2).get();
+  const index=await legacyNames(store,auth);
+  const id=index.get(key);
+  if(id===null)return null;
+  for(const uid of new Set([id,...aliases.docs.map(d=>d.id)])){
+    if(!uid||candidates.has(uid))continue;
+    const current=await players.doc(uid).get();
+    if(normalize(current.get('username'))===key){candidates.add(uid);continue}
+    try{
+      const account=await auth.getUser(uid);
+      if(normalize(account.displayName)===key)candidates.add(uid);
+    }catch(err){if(err.code!=='auth/user-not-found')throw err}
   }
-  if (!id && exact.size === 1) index.set(lower,exact.docs[0].id);
-  return candidates.size === 1 ? [...candidates][0] : null;
+  return candidates.size===1?[...candidates][0]:null;
 }
 
 module.exports=function install(app,auth,store,origins){
@@ -74,7 +90,7 @@ module.exports=function install(app,auth,store,origins){
     if(typeof username!=='string'||!username.trim()||username.length>25||typeof password!=='string'||!password||typeof key!=='string')return fail();
     if(!emulator&&createHash('sha256').update(key).digest('hex')!==webKeyHash)return res.sendStatus(503);
     try{
-      const uid=await findAccount(store,username.trim());
+      const uid=await findAccount(store,auth,username.trim());
       if(!uid)return fail();
       // The player document is editable. Only Firebase Auth determines the email.
       const user=await auth.getUser(uid);
@@ -102,10 +118,22 @@ module.exports=function install(app,auth,store,origins){
     try{
       const claims=await auth.verifyIdToken((req.headers.authorization||'').replace(/^Bearer /,''),true);
       if(claims.banned||claims.suspended)return res.sendStatus(403);
+      req.uid=claims.uid;
       req.progress=store.collection('xoProgress').doc(claims.uid);
       next();
     }catch{return res.sendStatus(401)}
   };
+  app.post('/player/refresh-name',limiter(50),access,async(req,res)=>{
+    try{
+      const user=await auth.getUser(req.uid);
+      const key=normalize(user.displayName);
+      const ref=store.collection('xoLoginNames').doc(req.uid);
+      const previous=await ref.get();
+      if(key && previous.get('name')!==key)await ref.set({name:key});
+      if(!key && previous.exists)await ref.delete();
+      res.sendStatus(204);
+    }catch{res.sendStatus(503)}
+  });
   app.get('/player/progress',limiter(100),access,async(req,res)=>{
     try {res.json((await req.progress.get()).data()||{})} catch {res.sendStatus(503)}
   });
