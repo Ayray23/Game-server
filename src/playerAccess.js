@@ -139,7 +139,14 @@ module.exports=function install(app,auth,store,origins){
   });
   app.post('/player/progress',limiter(180),access,json({limit:'800kb'}),async(req,res)=>{
     const data=req.body;
-    if(!data||Object.keys(data).some(k=>!(/^(stats|history|survival|level|style|avatar|theme|marks|sound|vibrate|ticTacToe(Solo)?Score(classic|ultimate|blitz|power|vanishing|infinity)?)$/.test(k))||typeof data[k]!=='string'||Buffer.byteLength(data[k])>(k==='history'?680000:1024)))return res.sendStatus(400);
+    if(!data||typeof data!=='object'||Array.isArray(data)||Object.keys(data).some(k=>!(/^(fourSolo|fourLocal|stats|history|survival|level|style|avatar|theme|marks|sound|vibrate|ticTacToe(Solo)?Score(classic|ultimate|blitz|power|vanishing|infinity)?)$/.test(k))||typeof data[k]!=='string'||Buffer.byteLength(data[k])>(k==='history'?680000:1024)))return res.sendStatus(400);
+    for(const key of ['fourSolo','fourLocal']){
+      if(!Object.hasOwn(data,key))continue;
+      try{
+        const score=JSON.parse(data[key]);
+        if(!Array.isArray(score)||score.length!==2||!score.every(n=>Number.isSafeInteger(n)&&n>=0&&n<100000000))return res.sendStatus(400);
+      }catch{return res.sendStatus(400)}
+    }
     try {await req.progress.set(data,{merge:true});res.sendStatus(204)}catch{res.sendStatus(503)}
   });
 };
