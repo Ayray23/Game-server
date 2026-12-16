@@ -199,6 +199,7 @@ function existingGames() {
   const registry = new GameRegistry();
   for (const [id, name, path, multi, category] of [
     ['ttt', 'Tic-Tac-Toe', '/tictactoeonline', true, 'Strategy'],
+    ['pool', '8-Ball Pool', '/pool', true, 'Sports'],
     ['connect4', 'Connect Four', '/connect-four', true, 'Strategy'],
     ['hexafall', 'Hexa Fall', '/hexa-fall', false, 'Puzzle'],
     ['wordquiz', 'Word Quiz', '/wordquiz', false, 'Words'],

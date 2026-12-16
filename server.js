@@ -40,7 +40,7 @@ io.use(async(socket,next)=>{
  try{const decoded=await adminAuth.verifyIdToken(token,true);if(decoded.banned||decoded.suspended)throw new Error('Account unavailable');socket.data.uid=decoded.uid;socket.data.email=decoded.email||null;next()}
  catch(e){next(new Error('AUTH_INVALID'))}
 });
-const rooms=new Map();const activity=[];const recordActivity=(type,text,game=null)=>{activity.unshift({id:Date.now()+Math.random(),type,text,game,at:new Date().toISOString()});if(activity.length>30)activity.pop()};const MAX={ttt:2,connect4:2},COLORS=['red','blue','green','yellow'],empty=n=>Array(n).fill(null),rid=x=>String(x||'').trim().toUpperCase(),name=(x,d)=>String(x||d).trim().slice(0,20)||d;
+const rooms=new Map();const activity=[];const recordActivity=(type,text,game=null)=>{activity.unshift({id:Date.now()+Math.random(),type,text,game,at:new Date().toISOString()});if(activity.length>30)activity.pop()};const MAX={ttt:2,connect4:2,pool:2},COLORS=['red','blue','green','yellow'],empty=n=>Array(n).fill(null),rid=x=>String(x||'').trim().toUpperCase(),name=(x,d)=>String(x||d).trim().slice(0,20)||d;
 const arena=require('./src/arena');
 function initBoard(r,variant='classic'){
  clearTimeout(r.clock);
@@ -94,12 +94,34 @@ function reserveLegacy(game,uids,mode){
  r.joinTimer=setTimeout(()=>{if(r.players.length<2){for(const p of r.players){io.sockets.sockets.get(p.id)?.leave(id);io.to(p.id).emit('errorMessage','Match join timed out.');}rooms.delete(id);hub.queue.cancel(uids[0]);}},60000).unref();
  return {roomId:id,release};
 }
-function room(id,game){const r={id,game,players:[],status:'waiting',winner:null,messages:[],round:1,scores:[],advanceTimer:null};if(game==='ttt')initBoard(r,r.arena?.mode);if(game==='connect4')Object.assign(r,{board:empty(42),turn:0,draw:false});return r}
+const billiards=require('./src/pool.mjs');
+function resetPool(r){
+ clearTimeout(r.shotTimer);
+ r.rolling=null;
+ r.turn=(r.round-1)%2;
+ r.pool=billiards.rack(r.turn);
+}
+function strike(r,p,input){
+ if(r.status!=='playing'||r.rolling||p.slot!==r.turn||input.round!==r.round||input.seq!==r.pool.seq)return;
+ const {angle,power,spin}=input;
+ const shot={angle,power,spin,cue:r.pool.hand?input.cue:null};
+ const result=billiards.simulate(r.pool,shot);
+ if(!result)return;
+ const rolling=r.rolling={shot,started:Date.now()};
+ broadcast(r);
+ r.shotTimer=setTimeout(()=>{
+  if(rooms.get(r.id)!==r||r.rolling!==rolling)return;
+  r.rolling=null;r.pool=result.state;r.turn=r.pool.turn;
+  if(r.pool.winner!==null)finish(r,r.pool.winner);
+  else broadcast(r);
+ },result.duration+230);
+}
+function room(id,game){const r={id,game,players:[],status:'waiting',winner:null,messages:[],round:1,scores:[],advanceTimer:null};if(game==='pool')resetPool(r);if(game==='ttt')initBoard(r,r.arena?.mode);if(game==='connect4')Object.assign(r,{board:empty(42),turn:0,draw:false});return r}
 const player=(r,id)=>r.players.find(p=>p.id===id), players=r=>r.players.map(p=>({id:p.id,name:p.name,slot:p.slot,color:p.color,symbol:p.symbol}));
-function state(r,id){const c={roomId:r.id,game:r.game,status:r.status,winner:r.winner,players:players(r),maxPlayers:MAX[r.game],round:r.round,scores:r.scores};return{...c,arena:r.arena?{...r.arena,seen:undefined}:undefined,remaining:r.deadline?Math.max(0,r.deadline-Date.now()):null,votes:r.votes,watch:r.watch,last:r.last,board:r.board,currentTurn:r.turn,draw:r.draw}}
+function state(r,id){const c={roomId:r.id,game:r.game,status:r.status,winner:r.winner,players:players(r),maxPlayers:MAX[r.game],round:r.round,scores:r.scores};return{...c,pool:r.pool,rolling:r.rolling?{shot:r.rolling.shot,elapsed:Date.now()-r.rolling.started}:undefined,arena:r.arena?{...r.arena,seen:undefined}:undefined,remaining:r.deadline?Math.max(0,r.deadline-Date.now()):null,votes:r.votes,watch:r.watch,last:r.last,board:r.board,currentTurn:r.turn,draw:r.draw}}
 function broadcast(r){if(r.watch)io.to('watch:'+r.id).emit('watch-state',state(r));r.players.forEach(p=>io.to(p.id).emit('game-state',state(r,p.id)))}
 function finish(r,winnerSlot=null){if(r.status==='finished')return;r.winner=Number.isInteger(winnerSlot)?winnerSlot:null;r.status='finished';clearTimeout(r.clock);r.deadline=null;recordActivity('result',Number.isInteger(winnerSlot)?r.players[winnerSlot]?.name+' won round '+r.round+' in '+r.game:'Round '+r.round+' ended in a draw',r.game);if(Number.isInteger(winnerSlot))r.scores[winnerSlot]=(r.scores[winnerSlot]||0)+1;persistResult(r,winnerSlot);broadcast(r);clearTimeout(r.advanceTimer);r.advanceTimer=setTimeout(()=>{if(rooms.get(r.id)!==r||r.players.length<2)return;reset(r);broadcast(r)},4000)}
-function reset(r){r.winner=null;r.round+=1;r.votes=[];r.status='playing';if(r.game==='ttt')initBoard(r,r.arena?.mode);armClock(r);if(r.game==='connect4')Object.assign(r,{board:empty(42),turn:(r.round-1)%2,last:null,draw:false})}
+function reset(r){r.winner=null;r.round+=1;r.votes=[];r.status='playing';if(r.game==='pool')resetPool(r);if(r.game==='ttt')initBoard(r,r.arena?.mode);armClock(r);if(r.game==='connect4')Object.assign(r,{board:empty(42),turn:(r.round-1)%2,last:null,draw:false})}
 function c4(r,p,a,x){if(r.status!=='playing'||r.turn!==p.slot||a!=='drop')return;if((x.round!==undefined&&x.round!==r.round)||(x.ply!==undefined&&x.ply!==r.board.filter(v=>v!==null).length))return;
 const col=x.col;if(!Number.isInteger(col)||col<0||col>6)return;let placed=false;for(let row=5;row>=0;row--){const i=row*7+col;if(r.board[i]===null){r.board[i]=p.slot;r.last=i;placed=true;break}}if(!placed)return;const b=r.board,s=p.slot;for(let row=0;row<6;row++)for(let col2=0;col2<7;col2++)if(b[row*7+col2]===s)for(const[dr,dc]of[[1,0],[0,1],[1,1],[1,-1]]){let n=1;for(let k=1;k<4;k++){const rr=row+dr*k,cc=col2+dc*k;if(rr>=0&&rr<6&&cc>=0&&cc<7&&b[rr*7+cc]===s)n++;else break}if(n>=4){finish(r,s);return}}if(b.every(cell=>cell!==null)){r.draw=true;finish(r,null)}else {r.turn=1-r.turn;broadcast(r)}}
 io.on('connection',s=>{
@@ -134,7 +156,7 @@ on('make-move',({roomId,index,action,from})=>{
  if(next.result){r.draw=next.result==='draw';finish(r,r.draw?null:next.result==='X'?0:1)}
  else {armClock(r);broadcast(r)}
 });
-on('game-action',({roomId,action,payload={}})=>{const r=rooms.get(rid(roomId)),p=r&&player(r,s.id);if(!r||!p)return;if(r.game==='connect4')c4(r,p,action,payload)});
+on('game-action',({roomId,action,payload={}})=>{const r=rooms.get(rid(roomId)),p=r&&player(r,s.id);if(!r||!p)return;if(r.game==='pool'&&action==='strike')return strike(r,p,payload);if(r.game==='connect4')c4(r,p,action,payload)});
 on('rematch',({roomId})=>{const r=rooms.get(rid(roomId));if(!r||!player(r,s.id)||r.players.length<2||r.status!=='finished')return;if(r.arena||r.game==="connect4"){r.votes??=[];const slot=player(r,s.id).slot;if(!r.votes.includes(slot))r.votes.push(slot);if(r.votes.length<2)return broadcast(r)}clearTimeout(r.advanceTimer);reset(r);broadcast(r)});
 on('chat-message',({roomId,text:msg})=>{const r=rooms.get(rid(roomId)),p=r&&player(r,s.id),m=typeof msg==='string'&&msg.trim().slice(0,300);if(!r||!p||!m)return;const x={id:Date.now()+Math.random(),name:p.name,color:p.color,text:m,at:new Date().toISOString()};recordActivity('chat',p.name+' sent a message in '+r.game,r.game);r.messages.push(x);if(r.messages.length>50)r.messages.shift();io.to(r.id).emit('chat-message',x)});
 on('voice-relay-join', ({roomId,targetId}, ack) => {
@@ -158,8 +180,8 @@ on('voice-ice', ({roomId}, reply) => {
  reply({servers:require('./src/hub/ice').iceServers(s.data.uid || s.id)});
 });
 on('voice-signal',({roomId,targetId,data})=>{const r=rooms.get(rid(roomId));if(r&&player(r,s.id)&&player(r,targetId))io.to(targetId).emit('voice-signal',{fromId:s.id,data})});
-function leaveSeat(r,oldId){clearTimeout(r.clock);stopWatching(r);
- r.players=r.players.filter(p=>p.id!==oldId);if(r.reserved){hub.queue.cancel(s.data.uid);clearTimeout(r.joinTimer);for(const p of r.players){io.sockets.sockets.get(p.id)?.leave(r.id);io.to(p.id).emit('playerLeft');}clearTimeout(r.advanceTimer);rooms.delete(r.id);return}if(!r.players.length){clearTimeout(r.advanceTimer);rooms.delete(r.id);return}Object.assign(r.players[0],{slot:0,symbol:'X',color:COLORS[0]});r.status='waiting';r.winner=null;r.round=1;r.messages=[];r.last=null;r.scores=[0];clearTimeout(r.advanceTimer);if(r.game==='ttt'){initBoard(r,r.arena.mode)}if(r.game==='connect4'){r.board=empty(42);r.turn=0;r.draw=false}io.to(r.id).emit('playerLeft');broadcast(r);
+function leaveSeat(r,oldId){clearTimeout(r.clock);clearTimeout(r.shotTimer);stopWatching(r);
+ r.players=r.players.filter(p=>p.id!==oldId);if(r.reserved){hub.queue.cancel(s.data.uid);clearTimeout(r.joinTimer);for(const p of r.players){io.sockets.sockets.get(p.id)?.leave(r.id);io.to(p.id).emit('playerLeft');}clearTimeout(r.advanceTimer);rooms.delete(r.id);return}if(!r.players.length){clearTimeout(r.advanceTimer);rooms.delete(r.id);return}Object.assign(r.players[0],{slot:0,symbol:'X',color:COLORS[0]});r.status='waiting';r.winner=null;r.round=1;if(r.game==='pool')resetPool(r);r.messages=[];r.last=null;r.scores=[0];clearTimeout(r.advanceTimer);if(r.game==='ttt'){initBoard(r,r.arena.mode)}if(r.game==='connect4'){r.board=empty(42);r.turn=0;r.draw=false}io.to(r.id).emit('playerLeft');broadcast(r);
 }
 s.on('disconnect',reason=>{
  for(const r of rooms.values()){
