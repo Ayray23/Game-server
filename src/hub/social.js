@@ -172,7 +172,7 @@ function installSocial({
       return !(edge.state || (edge.blocked || []).length);
     }).slice(0, 30).map((p) => ({
       uid: p.uid, handle: p.handle || 'Player', photo: p.photo || '',
-      online: connections.has(p.uid),
+      online: p.showPresence === true && connections.has(p.uid),
       status: p.showPresence === true && connections.has(p.uid) ? p.status || 'available' : null,
     }));
   });
