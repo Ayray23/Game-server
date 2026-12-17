@@ -4,6 +4,10 @@ const assert = require("node:assert/strict"),
   { once } = require("node:events");
 const base = "http://127.0.0.1:5000";
 const clients = [];
+const { initializeApp, getApps } = require("firebase-admin/app");
+const { getFirestore } = require("firebase-admin/firestore");
+const adminApp = getApps()[0] || initializeApp({ projectId: "demo-gamehub" });
+const db = getFirestore(adminApp);
 async function account() {
   const r = await fetch(
     "http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signUp?key=demo",
@@ -64,23 +68,17 @@ async function account() {
   assert.equal((await b.call("view")).wallet.balance, 120);
 
   const legacy = await account();
-  const legacyDoc =
-    "http://127.0.0.1:8080/v1/projects/demo-gamehub/databases/(default)/documents/marketWallets/" +
-    legacy.uid +
-    "/history/legacy-welcome";
-  const seeded = await fetch(legacyDoc, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      fields: {
-        title: { stringValue: "Welcome bonus" },
-        delta: { integerValue: "150" },
-        at: { integerValue: String(Date.now()) },
-        action: { stringValue: "daily" },
-      },
-    }),
-  });
-  assert.equal(seeded.status, 200);
+  await db
+    .collection("marketWallets")
+    .doc(legacy.uid)
+    .collection("history")
+    .doc("legacy-welcome")
+    .set({
+      title: "Welcome bonus",
+      delta: 150,
+      at: Date.now(),
+      action: "daily",
+    });
   const legacyOffer = await legacy.call("welcome:sync");
   assert.equal(legacyOffer.welcome.eligible, false);
   assert.equal(legacyOffer.welcome.legacy, true);
