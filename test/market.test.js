@@ -47,7 +47,7 @@ test("daily rewards are separate from the one-time inbox welcome gift", () => {
   w.claimed = null;
   assert.equal(apply(w, "daily").delta, 40);
 });
-\ntest("settlement checks amount, mode, status, reference, currency and customer", () => {
+test("settlement checks amount, mode, status, reference, currency and customer", () => {
   const order = { email: "test@example.test", amount: 20000, mode: "test" };
   const data = {
     reference: "ref",
