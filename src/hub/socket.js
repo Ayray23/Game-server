@@ -243,6 +243,23 @@ function attachHub(io, { verify, store, auth, reserve, grace = 60000 }) {
     });
     if (store) {
       installNotifications({ uid, store, action, notify });
+      action('leaderboard:global', async () => {
+        const top = await store.collection('players').orderBy('points', 'desc').limit(20).get();
+        if (!top.docs.length) return [];
+        const profiles = await store.getAll(...top.docs.map(d => store.collection('hubProfiles').doc(d.id)));
+        return top.docs.map((d, i) => {
+          const profile = profiles[i].data() || {};
+          const visible = d.id === uid || profile.discoverable === true;
+          return {
+            handle: visible ? (profile.handle || d.get('username') || 'Player') : 'Player',
+            you: d.id === uid,
+            points: d.get('points') || 0,
+            wins: d.get('wins') || 0,
+            losses: d.get('losses') || 0,
+            draws: d.get('draws') || 0,
+          };
+        });
+      });
       installSeasons({ uid, store, action });
       installModeration({
         uid,
@@ -259,6 +276,7 @@ function attachHub(io, { verify, store, auth, reserve, grace = 60000 }) {
       });
       socket.data.canCall = installSocial({
         uid,
+        displayName: name,
         store,
         action,
         notify,
