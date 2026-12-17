@@ -17,12 +17,13 @@ async function account() {
       }),
     },
   );
-  const { idToken } = await r.json();
-  assert(idToken);
+  const { idToken, localId } = await r.json();
+  assert(idToken && localId);
   const socket = io(base, { auth: { token: idToken }, forceNew: true });
   clients.push(socket);
   await once(socket, "connect");
   return {
+    uid: localId,
     socket,
     async call(action, data = {}, code = 200) {
       const response = await fetch(base + "/market", {
@@ -61,6 +62,31 @@ async function account() {
   await b.call("welcome:claim");
   await b.call("daily");
   assert.equal((await b.call("view")).wallet.balance, 120);
+
+  const legacy = await account();
+  const legacyDoc =
+    "http://127.0.0.1:8080/v1/projects/demo-gamehub/databases/(default)/documents/marketWallets/" +
+    legacy.uid +
+    "/history/legacy-welcome";
+  const seeded = await fetch(legacyDoc, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      fields: {
+        title: { stringValue: "Welcome bonus" },
+        delta: { integerValue: "150" },
+        at: { integerValue: String(Date.now()) },
+        action: { stringValue: "daily" },
+      },
+    }),
+  });
+  assert.equal(seeded.status, 200);
+  const legacyOffer = await legacy.call("welcome:sync");
+  assert.equal(legacyOffer.welcome.eligible, false);
+  assert.equal(legacyOffer.welcome.legacy, true);
+  const denied = await legacy.call("welcome:claim");
+  assert.equal(denied.welcome.newlyClaimed, false);
+  assert.equal((await legacy.call("view")).wallet.balance, 0);
 
   const roomId = "ROOM12",
     game = "pool";
