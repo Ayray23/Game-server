@@ -162,9 +162,9 @@ function installSocial({
   action('social:discover', async ({ query } = {}) => {
     const term = typeof query === 'string' ? query.trim().slice(0, 24).toLowerCase() : '';
     let listing = profiles.orderBy('handle');
-    if (term) listing = listing.startAt(term).endAt(term + '\\uf8ff');
+    if (term) listing = listing.startAt(term).endAt(term + '\uf8ff');
     const docs = await listing.limit(40).get();
-    const candidates = docs.docs.map((d) => d.data()).filter((p) => p.uid !== uid && p.discoverable === true);
+    const candidates = docs.docs.map((d) => d.data()).filter((p) => p.uid !== uid && p.discoverable !== false);
     if (!candidates.length) return [];
     const relations = await store.getAll(...candidates.map((p) => peer(p.uid)));
     return candidates.filter((_, i) => {
