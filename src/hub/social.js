@@ -150,7 +150,7 @@ function installSocial({
       .get();
     const visible = docs.docs
       .map((d) => d.data())
-      .filter((p) => p.uid !== uid && p.discoverable);
+      .filter((p) => p.uid !== uid && p.discoverable !== false);
     if (!visible.length) return [];
     const relations = await store.getAll(...visible.map((p) => peer(p.uid)));
     return visible
@@ -182,7 +182,7 @@ function installSocial({
       const [snap, user, me] = await tx.getAll(ref, profiles.doc(target), own);
       requireThat(user.exists && me.exists, 'Both players need a hub profile');
       requireThat(
-        verb !== 'request' || user.get('discoverable'),
+        verb !== 'request' || user.get('discoverable') !== false,
         'Player unavailable',
       );
       const next = transition(
