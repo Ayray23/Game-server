@@ -439,7 +439,7 @@ function install(app, auth, db, origins, rooms, io) {
       if (action === "verify") {
         rate("verify:" + uid, 10);
         await complete(reference, uid);
-      } else if (action !== "view") {
+      } else if (!["view", "welcome:sync", "welcome:claim"].includes(action)) {
         check(
           ["buy", "equip", "daily", "gift"].includes(action) &&
             typeof requestId === "string" &&
