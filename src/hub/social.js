@@ -160,7 +160,7 @@ function installSocial({
   // Public directory exposes only minimal discoverable profile fields.
   // Private messaging and voice remain restricted to accepted friends.
   action('social:discover', async ({ query } = {}) => {
-    const term = shortText(query || '', 24).toLowerCase();
+    const term = typeof query === 'string' ? query.trim().slice(0, 24).toLowerCase() : '';
     let listing = profiles.orderBy('handle');
     if (term) listing = listing.startAt(term).endAt(term + '\\uf8ff');
     const docs = await listing.limit(40).get();
