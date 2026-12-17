@@ -157,6 +157,25 @@ function installSocial({
       .filter((_, i) => !(relations[i].get('blocked') || []).length && !relations[i].get('state'))
       .map(({ uid, handle, photo }) => ({ uid, handle, photo }));
   });
+  // Public directory exposes only minimal discoverable profile fields.
+  // Private messaging and voice remain restricted to accepted friends.
+  action('social:discover', async ({ query } = {}) => {
+    const term = shortText(query || '', 24).toLowerCase();
+    let listing = profiles.orderBy('handle');
+    if (term) listing = listing.startAt(term).endAt(term + '\\uf8ff');
+    const docs = await listing.limit(40).get();
+    const candidates = docs.docs.map((d) => d.data()).filter((p) => p.uid !== uid && p.discoverable === true);
+    if (!candidates.length) return [];
+    const relations = await store.getAll(...candidates.map((p) => peer(p.uid)));
+    return candidates.filter((_, i) => {
+      const edge = relations[i].data() || {};
+      return !(edge.state || (edge.blocked || []).length);
+    }).slice(0, 30).map((p) => ({
+      uid: p.uid, handle: p.handle || 'Player', photo: p.photo || '',
+      online: connections.has(p.uid),
+      status: p.showPresence === true && connections.has(p.uid) ? p.status || 'available' : null,
+    }));
+  });
   action('social:change', async ({ target, verb }) => {
     const ref = peer(target);
     const requestedAt = await store.runTransaction(async (tx) => {
