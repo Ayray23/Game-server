@@ -20,7 +20,7 @@ test("coins cannot be spent twice, sold for cash or used for unowned equipment",
   assert.equal(w.balance, 60);
   assert.throws(() => apply(w, "buy", sku("glow")));
   assert.throws(() => apply(w, "gift", sku("rocket")));
-  assert.equal(w.balance, 90);
+  assert.equal(w.balance, 60);
 });
 test("premium stacks, and expired pass removes borrowed looks only", () => {
   const w = blank();
