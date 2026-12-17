@@ -11,18 +11,20 @@ const {
 } = require("../src/market");
 test("coins cannot be spent twice, sold for cash or used for unowned equipment", () => {
   const w = blank();
+  w.balance = 100;
   assert.throws(() => apply(w, "equip", sku("gold")));
   assert.throws(() => apply(w, "buy", sku("pack100")));
   apply(w, "daily");
   assert.throws(() => apply(w, "daily"));
   apply(w, "buy", sku("glow"));
-  assert.equal(w.balance, 90);
+  assert.equal(w.balance, 60);
   assert.throws(() => apply(w, "buy", sku("glow")));
   assert.throws(() => apply(w, "gift", sku("rocket")));
   assert.equal(w.balance, 90);
 });
 test("premium stacks, and expired pass removes borrowed looks only", () => {
   const w = blank();
+  w.balance = 100;
   apply(w, "credit", sku("vip7"));
   const end = w.until;
   apply(w, "credit", sku("vip7"));
@@ -33,7 +35,19 @@ test("premium stacks, and expired pass removes borrowed looks only", () => {
   w.until = 1;
   assert.deepEqual(safe(w).equipped, { pool: "gold" });
 });
-test("settlement checks amount, mode, status, reference, currency and customer", () => {
+
+test("daily rewards are separate from the one-time inbox welcome gift", () => {
+  const w = blank();
+  const first = apply(w, "daily");
+  assert.equal(first.title, "Daily bonus");
+  assert.equal(first.delta, 20);
+  assert.equal(w.balance, 20);
+  assert.throws(() => apply(w, "daily"));
+  w.until = Date.now() + 86400000;
+  w.claimed = null;
+  assert.equal(apply(w, "daily").delta, 40);
+});
+\ntest("settlement checks amount, mode, status, reference, currency and customer", () => {
   const order = { email: "test@example.test", amount: 20000, mode: "test" };
   const data = {
     reference: "ref",
