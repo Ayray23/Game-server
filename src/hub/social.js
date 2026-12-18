@@ -178,13 +178,13 @@ function installSocial({
   action('social:search', async ({ query }) => {
     const key = shortText(query, 24).toLowerCase();
     let handleQuery = profiles.orderBy('handle')
-      .startAt(key).endAt(key + '\\uf8ff');
+      .startAt(key).endAt(key + '\uf8ff');
     const handleDocs = await handleQuery.limit(30).get();
     const capitalized = key.charAt(0).toUpperCase() + key.slice(1);
     const prefixes = [...new Set([key, capitalized])];
     const legacyPages = await Promise.all(prefixes.map((prefix) =>
       store.collection('players').orderBy('username')
-        .startAt(prefix).endAt(prefix + '\\uf8ff').limit(30).get()
+        .startAt(prefix).endAt(prefix + '\uf8ff').limit(30).get()
     ));
     const legacyByUid = new Map();
     for (const page of legacyPages) for (const doc of page.docs) legacyByUid.set(doc.id, doc);
