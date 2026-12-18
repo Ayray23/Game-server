@@ -197,7 +197,7 @@ function installSocial({
   action('social:discover', async ({ query } = {}) => {
     const term = typeof query === 'string' ? query.trim().slice(0, 24).toLowerCase() : '';
     let profileQuery = profiles.orderBy('handle');
-    if (term) profileQuery = profileQuery.startAt(term).endAt(term + '\\uf8ff');
+    if (term) profileQuery = profileQuery.startAt(term).endAt(term + '\uf8ff');
     const profileSnap = await profileQuery.limit(60).get();
     const profileRows = profileSnap.docs.map((d) => d.data());
 
@@ -208,7 +208,7 @@ function installSocial({
       const capitalized = term.charAt(0).toUpperCase() + term.slice(1);
       const prefixes = [...new Set([term, capitalized])];
       const pages = await Promise.all(prefixes.map((prefix) =>
-        legacyPlayers.orderBy('username').startAt(prefix).endAt(prefix + '\\uf8ff').limit(40).get()
+        legacyPlayers.orderBy('username').startAt(prefix).endAt(prefix + '\uf8ff').limit(40).get()
       ));
       const byUid = new Map();
       for (const page of pages) for (const doc of page.docs) byUid.set(doc.id, doc);
