@@ -177,19 +177,35 @@ function installSocial({
   );
   action('social:search', async ({ query }) => {
     const key = shortText(query, 24).toLowerCase();
-    const docs = await profiles
-      .orderBy('handle')
-      .startAt(key)
-      .endAt(key + '\uf8ff')
-      .limit(20)
-      .get();
-    const visible = docs.docs
-      .map((d) => d.data())
-      .filter((p) => p.uid !== uid && p.discoverable !== false);
+    let handleQuery = profiles.orderBy('handle')
+      .startAt(key).endAt(key + '\\uf8ff');
+    const handleDocs = await handleQuery.limit(30).get();
+    const capitalized = key.charAt(0).toUpperCase() + key.slice(1);
+    const prefixes = [...new Set([key, capitalized])];
+    const legacyPages = await Promise.all(prefixes.map((prefix) =>
+      store.collection('players').orderBy('username')
+        .startAt(prefix).endAt(prefix + '\\uf8ff').limit(30).get()
+    ));
+    const legacyByUid = new Map();
+    for (const page of legacyPages) for (const doc of page.docs) legacyByUid.set(doc.id, doc);
+    const legacyRows = await Promise.all([...legacyByUid.values()].map((doc) => ensureLegacyProfile(doc)));
+    const byUid = new Map();
+    for (const profile of [...handleDocs.docs.map((d) => d.data()), ...legacyRows]) {
+      if (!profile?.uid || profile.uid === uid || profile.discoverable === false) continue;
+      const username = String(legacyByUid.get(profile.uid)?.get('username') || '').toLowerCase();
+      if (String(profile.handle || '').toLowerCase().startsWith(key) || username.startsWith(key)) {
+        byUid.set(profile.uid, profile);
+      }
+    }
+    const visible = [...byUid.values()].slice(0, 30);
     if (!visible.length) return [];
     const relations = await store.getAll(...visible.map((p) => peer(p.uid)));
     return visible
-      .filter((_, i) => !(relations[i].get('blocked') || []).length && !relations[i].get('state'))
+      .filter((_, i) => {
+        const edge = relations[i].data() || {};
+        return !(edge.state || (edge.blocked || []).length);
+      })
+      .slice(0, 20)
       .map(({ uid, handle, photo }) => ({ uid, handle, photo }));
   });
   // Public directory exposes only minimal discoverable profile fields.
