@@ -180,14 +180,16 @@ function installSocial({
     let handleQuery = profiles.orderBy('handle')
       .startAt(key).endAt(key + '\uf8ff');
     const handleDocs = await handleQuery.limit(30).get();
-    const capitalized = key.charAt(0).toUpperCase() + key.slice(1);
-    const prefixes = [...new Set([key, capitalized])];
-    const legacyPages = await Promise.all(prefixes.map((prefix) =>
-      store.collection('players').orderBy('username')
-        .startAt(prefix).endAt(prefix + '\uf8ff').limit(30).get()
-    ));
-    const legacyByUid = new Map();
-    for (const page of legacyPages) for (const doc of page.docs) legacyByUid.set(doc.id, doc);
+    // Legacy usernames were stored with user-entered casing. Prefix queries
+    // against that field are case-sensitive and miss mixed/uppercase names.
+    // Match case-insensitively, then return only minimal public profile data.
+    const legacySnapshot = await store.collection('players').get();
+    const legacyByUid = new Map(
+      legacySnapshot.docs
+        .filter((doc) => String(doc.get('username') || '').trim().toLowerCase().startsWith(key))
+        .slice(0, 60)
+        .map((doc) => [doc.id, doc]),
+    );
     const legacyRows = await Promise.all([...legacyByUid.values()].map((doc) => ensureLegacyProfile(doc)));
     const byUid = new Map();
     for (const profile of [...handleDocs.docs.map((d) => d.data()), ...legacyRows]) {
@@ -221,14 +223,12 @@ function installSocial({
     const legacyPlayers = store.collection('players');
     let legacyDocs;
     if (term) {
-      const capitalized = term.charAt(0).toUpperCase() + term.slice(1);
-      const prefixes = [...new Set([term, capitalized])];
-      const pages = await Promise.all(prefixes.map((prefix) =>
-        legacyPlayers.orderBy('username').startAt(prefix).endAt(prefix + '\uf8ff').limit(40).get()
-      ));
-      const byUid = new Map();
-      for (const page of pages) for (const doc of page.docs) byUid.set(doc.id, doc);
-      legacyDocs = [...byUid.values()];
+      // Match legacy usernames case-insensitively. Firestore prefix queries
+      // on the original field miss names entered in other letter casing.
+      const snapshot = await legacyPlayers.get();
+      legacyDocs = snapshot.docs
+        .filter((doc) => String(doc.get('username') || '').trim().toLowerCase().startsWith(term))
+        .slice(0, 60);
     } else {
       legacyDocs = (await legacyPlayers.orderBy('username').limit(60).get()).docs;
     }
