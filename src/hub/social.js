@@ -54,6 +54,41 @@ function installSocial({
     handles = store.collection('hubHandles'),
     edges = store.collection('hubEdges');
   const own = profiles.doc(uid);
+
+  // Older accounts live in the legacy players collection. Provision a minimal
+  // public profile on demand so they can be found without first opening Hub.
+  async function ensureLegacyProfile(playerDoc) {
+    const targetUid = playerDoc.id;
+    const ref = profiles.doc(targetUid);
+    const existing = await ref.get();
+    if (existing.exists) return existing.data();
+
+    const legacy = playerDoc.data() || {};
+    const base = String(legacy.username || 'player').toLowerCase()
+      .replace(/[^a-z0-9_]/g, '').slice(0, 12);
+    const handle = (base.length >= 3 ? base : 'player') + '_' + targetUid.slice(0, 8).toLowerCase();
+    const fallback = 'player_' + targetUid.slice(0, 16).toLowerCase();
+
+    await store.runTransaction(async (tx) => {
+      const [current, claim, fallbackClaim] = await tx.getAll(
+        ref, handles.doc(handle), handles.doc(fallback),
+      );
+      if (current.exists) return;
+      const selected = !claim.exists || claim.get('uid') === targetUid ? handle : fallback;
+      const selectedClaim = selected === handle ? claim : fallbackClaim;
+      requireThat(!selectedClaim.exists || selectedClaim.get('uid') === targetUid, 'Could not create player profile');
+      tx.set(handles.doc(selected), { uid: targetUid });
+      tx.create(ref, {
+        uid: targetUid,
+        handle: selected,
+        photo: typeof legacy.avatarUrl === 'string' ? legacy.avatarUrl : '',
+        discoverable: true,
+        showPresence: true,
+        status: 'available',
+      });
+    });
+    return (await ref.get()).data() || null;
+  }
   require('./groups').installGroups({
     uid,
     store,
@@ -161,10 +196,37 @@ function installSocial({
   // Private messaging and voice remain restricted to accepted friends.
   action('social:discover', async ({ query } = {}) => {
     const term = typeof query === 'string' ? query.trim().slice(0, 24).toLowerCase() : '';
-    let listing = profiles.orderBy('handle');
-    if (term) listing = listing.startAt(term).endAt(term + '\uf8ff');
-    const docs = await listing.limit(40).get();
-    const candidates = docs.docs.map((d) => d.data()).filter((p) => p.uid !== uid && p.discoverable !== false);
+    let profileQuery = profiles.orderBy('handle');
+    if (term) profileQuery = profileQuery.startAt(term).endAt(term + '\\uf8ff');
+    const profileSnap = await profileQuery.limit(60).get();
+    const profileRows = profileSnap.docs.map((d) => d.data());
+
+    // Also search legacy usernames so older accounts are not invisible.
+    const legacyPlayers = store.collection('players');
+    let legacyDocs;
+    if (term) {
+      const capitalized = term.charAt(0).toUpperCase() + term.slice(1);
+      const prefixes = [...new Set([term, capitalized])];
+      const pages = await Promise.all(prefixes.map((prefix) =>
+        legacyPlayers.orderBy('username').startAt(prefix).endAt(prefix + '\\uf8ff').limit(40).get()
+      ));
+      const byUid = new Map();
+      for (const page of pages) for (const doc of page.docs) byUid.set(doc.id, doc);
+      legacyDocs = [...byUid.values()];
+    } else {
+      legacyDocs = (await legacyPlayers.orderBy('username').limit(60).get()).docs;
+    }
+    const legacyRows = await Promise.all(legacyDocs.map((doc) => ensureLegacyProfile(doc)));
+    const legacyNames = new Map(legacyDocs.map((doc) => [doc.id, String(doc.get('username') || '').toLowerCase()]));
+    const byUid = new Map();
+    for (const profile of [...profileRows, ...legacyRows]) {
+      if (!profile?.uid || profile.uid === uid || profile.discoverable === false) continue;
+      const username = legacyNames.get(profile.uid) || '';
+      if (!term || String(profile.handle || '').toLowerCase().startsWith(term) || username.startsWith(term)) {
+        byUid.set(profile.uid, profile);
+      }
+    }
+    const candidates = [...byUid.values()].slice(0, 60);
     if (!candidates.length) return [];
     const relations = await store.getAll(...candidates.map((p) => peer(p.uid)));
     return candidates.filter((_, i) => {
