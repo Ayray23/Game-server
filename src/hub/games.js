@@ -82,17 +82,29 @@ class Matchmaker {
     };
     this.tickets.set(ticket.id, ticket);
     players.forEach((uid) => this.busy.set(uid, ticket.id));
+    this.tryMatch(ticket);
+    return ticket.id;
+  }
+  tryMatch(anchor) {
+    if (!this.tickets.has(anchor.id)) return false;
+    const entry = this.registry.entries.get(anchor.game);
+    const size = entry.manifest.matchmaking.players,
+      teamSize = entry.manifest.matchmaking.teamSize || size;
+    const baseWindow = entry.manifest.matchmaking.ratingWindow ?? 150;
+    const maxWindow = entry.manifest.matchmaking.maxRatingWindow ?? baseWindow + 600;
     const teams = Array.from({ length: size / teamSize }, () => []);
     const picked = [];
+    const now = this.now();
     for (const t of this.tickets.values()) {
-      if (
-        t.game !== game ||
-        t.mode !== mode ||
-        (mode === 'ranked' &&
-          Math.abs(t.rating - rating) >
-            (entry.manifest.matchmaking.ratingWindow ?? 150))
-      )
-        continue;
+      if (t.game !== anchor.game || t.mode !== anchor.mode) continue;
+      if (anchor.mode === 'ranked') {
+        const waitMs = Math.max(0, now - Math.min(t.since, anchor.since));
+        const allowed = Math.min(
+          maxWindow,
+          baseWindow + Math.floor(waitMs / 5000) * 50,
+        );
+        if (Math.abs(t.rating - anchor.rating) > allowed) continue;
+      }
       const team = teams.find(
         (team) => team.length + t.players.length <= teamSize,
       );
@@ -101,15 +113,15 @@ class Matchmaker {
         picked.push(t);
       }
     }
-    if (teams.flat().length !== size) return ticket.id;
+    if (teams.flat().length !== size) return false;
     const proposal = {
       id: randomUUID(),
-      game,
-      mode,
+      game: anchor.game,
+      mode: anchor.mode,
       teams,
       players: teams.flat(),
       accepted: new Set(),
-      expires: this.now() + 20000,
+      expires: now + 20000,
     };
     picked.forEach((t) => this.tickets.delete(t.id));
     this.proposals.set(proposal.id, proposal);
@@ -118,10 +130,15 @@ class Matchmaker {
       this.notify(uid, 'match:offer', {
         id: proposal.id,
         expires: proposal.expires,
-        game,
+        game: anchor.game,
       });
     }
-    return ticket.id;
+    return true;
+  }
+  matchPending() {
+    for (const ticket of [...this.tickets.values()]) {
+      if (this.tickets.has(ticket.id)) this.tryMatch(ticket);
+    }
   }
   accept(uid, id) {
     const proposal = this.proposals.get(id);
@@ -193,6 +210,7 @@ class Matchmaker {
   expire() {
     for (const p of this.proposals.values())
       if (p.expires <= this.now()) this.cancel(p.players[0]);
+    this.matchPending();
   }
 }
 function existingGames() {
@@ -229,7 +247,7 @@ module.exports = { GameRegistry, Matchmaker, existingGames };
 // Legacy adapters reserve a private room, then hand gameplay to existing authoritative handlers.
 function withLegacyMatches(reserve) {
   const registry = existingGames();
-  for (const id of ['ttt', 'connect4']) {
+  for (const id of ['ttt', 'connect4', 'pool']) {
     const entry = registry.entries.get(id);
     entry.manifest = Object.freeze({
       ...entry.manifest,

@@ -3,7 +3,7 @@ const { Rooms, requireThat } = require('./rooms');
 const { EVENTS } = require('./protocol');
 const { installSocial, pairId } = require('./social');
 const { installNotifications } = require('./notifications');
-const { installSeasons, seasonPoints } = require('./seasons');
+const { installSeasons, seasonRating } = require('./seasons');
 const { installModeration, requireUnmuted } = require('./moderation');
 const { createAnalytics } = require('./analytics');
 function attachHub(io, { verify, store, auth, reserve, grace = 60000 }) {
@@ -207,11 +207,11 @@ function attachHub(io, { verify, store, auth, reserve, grace = 60000 }) {
         );
         members = players.map((p) => p.uid);
       }
-      // Ranked pairing uses this season's points for the chosen game.
+      // Ranked pairing uses this season's Elo rating for the chosen game.
       const rating =
         mode === 'ranked' && store && registry.entries.has(game)
-          ? await seasonPoints(store, game, uid)
-          : 0;
+          ? await seasonRating(store, game, uid)
+          : 1000;
       return queue.enqueue(members, game, mode, rating);
     });
     action('match:cancel', () => queue.cancel(uid));

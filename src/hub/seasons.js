@@ -16,23 +16,42 @@ const table = (store, season, game) =>
     .doc(season + '_' + game)
     .collection('players');
 
+function eloDelta(ratingA, ratingB, scoreA, k = 32) {
+  const expectedA = 1 / (1 + 10 ** ((ratingB - ratingA) / 400));
+  return Math.round(k * (scoreA - expectedA));
+}
+
 // `writer` is a transaction or batch, so ranks commit with the match record.
 // Only ranked results between distinct accounts count.
-function recordSeason(writer, store, { game, players, winnerUid, at }) {
+function recordSeason(writer, store, { game, players, winnerUid, at, ratings }) {
   if (new Set(players).size < 2) return;
   const season = seasonId(at);
+  let deltas = null;
+  if (ratings && players.length === 2) {
+    const [a, b] = players;
+    const ra = Number.isFinite(ratings[a]) ? ratings[a] : 1000;
+    const rb = Number.isFinite(ratings[b]) ? ratings[b] : 1000;
+    const scoreA = !winnerUid ? 0.5 : winnerUid === a ? 1 : 0;
+    const deltaA = eloDelta(ra, rb, scoreA);
+    deltas = { [a]: deltaA, [b]: -deltaA };
+  }
   for (const uid of players) {
     const won = winnerUid === uid;
+    const payload = {
+      uid,
+      games: FieldValue.increment(1),
+      wins: FieldValue.increment(won ? 1 : 0),
+      losses: FieldValue.increment(winnerUid && !won ? 1 : 0),
+      draws: FieldValue.increment(winnerUid ? 0 : 1),
+      points: FieldValue.increment(won ? 3 : 0),
+    };
+    if (deltas && Number.isFinite(deltas[uid])) {
+      payload.eloDelta = deltas[uid];
+      payload.elo = FieldValue.increment(deltas[uid]);
+    }
     writer.set(
       table(store, season, game).doc(uid),
-      {
-        uid,
-        games: FieldValue.increment(1),
-        wins: FieldValue.increment(won ? 1 : 0),
-        losses: FieldValue.increment(winnerUid && !won ? 1 : 0),
-        draws: FieldValue.increment(winnerUid ? 0 : 1),
-        points: FieldValue.increment(won ? 3 : 0),
-      },
+      payload,
       { merge: true },
     );
     // Lets account deletion find every season entry without a group index.
@@ -45,6 +64,12 @@ function recordSeason(writer, store, { game, players, winnerUid, at }) {
 }
 async function seasonPoints(store, game, uid, at) {
   const entry = await table(store, seasonId(at), game).doc(uid).get();
+  return Number(entry.get('points') || 0);
+}
+async function seasonRating(store, game, uid, at) {
+  const entry = await table(store, seasonId(at), game).doc(uid).get();
+  const elo = entry.get('elo');
+  if (Number.isFinite(elo)) return 1000 + elo;
   return Number(entry.get('points') || 0);
 }
 async function eraseSeasons(store, uid) {
@@ -103,14 +128,16 @@ function installSeasons({ uid, store, action }) {
   action('season:me', async (data) => {
     const { game, season, players } = pick(data);
     const entry = await players.doc(uid).get();
-    if (!entry.exists) return { game, season, rank: null, points: 0, games: 0 };
-    const { points, wins, losses, draws, games } = entry.data();
+    if (!entry.exists)
+      return { game, season, rank: null, points: 0, elo: 1000, games: 0 };
+    const { points, wins, losses, draws, games, elo } = entry.data();
     const above = await players.where('points', '>', points).count().get();
     return {
       game,
       season,
       rank: above.data().count + 1,
       points,
+      elo: 1000 + (Number.isFinite(elo) ? elo : 0),
       wins,
       losses,
       draws,
@@ -120,8 +147,10 @@ function installSeasons({ uid, store, action }) {
 }
 module.exports = {
   seasonId,
+  eloDelta,
   recordSeason,
   seasonPoints,
+  seasonRating,
   eraseSeasons,
   installSeasons,
 };

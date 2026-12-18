@@ -5,7 +5,9 @@
   "main": "server.js",
   "scripts": {
     "start": "node --env-file-if-exists=.env server.js",
-    "dev": "node --watch --env-file=.env server.js",
+    "dev": "node --env-file-if-exists=.env server.js",
+    "build": "node --check server.js",
+    "lint": "node -e \"const fs=require('fs'),path=require('path'),cp=require('child_process');const walk=d=>fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(d,e.name)):e.name.endsWith('.js')||e.name.endsWith('.mjs')?[path.join(d,e.name)]:[]);for(const f of ['server.js',...walk('src')])cp.execFileSync(process.execPath,['--check',f],{stdio:'inherit'});\"",
     "test": "node --test"
   },
   "keywords": [
