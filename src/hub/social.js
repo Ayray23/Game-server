@@ -89,6 +89,27 @@ function installSocial({
     });
     return (await ref.get()).data() || null;
   }
+  async function ensureOwnProfile() {
+    const existing = await own.get();
+    if (existing.exists) return existing.data();
+    const base = String(displayName || 'player').toLowerCase()
+      .replace(/[^a-z0-9_]/g, '').slice(0, 17);
+    const handle = (base.length >= 3 ? base : 'player') + '_' + uid.slice(0, 6).toLowerCase();
+    const created = {
+      uid, handle, photo: '', discoverable: true, showPresence: true,
+      status: 'available',
+    };
+    await store.runTransaction(async (tx) => {
+      const [current, claim] = await tx.getAll(own, handles.doc(handle));
+      if (!current.exists) {
+        requireThat(!claim.exists || claim.get('uid') === uid, 'Username unavailable');
+        tx.create(handles.doc(handle), { uid });
+        tx.create(own, created);
+      }
+    });
+    return (await own.get()).data() || null;
+  }
+
   require('./groups').installGroups({
     uid,
     store,
@@ -112,26 +133,7 @@ function installSocial({
     notify(uid, 'social:changed');
     notify(target, 'social:changed');
   };
-  action('profile:get', async () => {
-    const existing = await own.get();
-    if (existing.exists) return existing.data();
-    const base = String(displayName || 'player').toLowerCase()
-      .replace(/[^a-z0-9_]/g, '').slice(0, 17);
-    const handle = (base.length >= 3 ? base : 'player') + '_' + uid.slice(0, 6).toLowerCase();
-    const created = {
-      uid, handle, photo: '', discoverable: true, showPresence: true,
-      status: 'available',
-    };
-    await store.runTransaction(async (tx) => {
-      const [current, claim] = await tx.getAll(own, handles.doc(handle));
-      if (!current.exists) {
-        requireThat(!claim.exists || claim.get('uid') === uid, 'Username unavailable');
-        tx.create(handles.doc(handle), { uid });
-        tx.create(own, created);
-      }
-    });
-    return (await own.get()).data() || null;
-  });
+  action('profile:get', async () => ensureOwnProfile());
   action(
     'profile:save',
     async ({ handle, discoverable, showPresence, status, photo }) => {
@@ -176,6 +178,7 @@ function installSocial({
     },
   );
   action('social:search', async ({ query }) => {
+    await ensureOwnProfile();
     const key = shortText(query, 24).toLowerCase();
     let handleQuery = profiles.orderBy('handle')
       .startAt(key).endAt(key + '\uf8ff');
@@ -213,6 +216,7 @@ function installSocial({
   // Public directory exposes only minimal discoverable profile fields.
   // Private messaging and voice remain restricted to accepted friends.
   action('social:discover', async ({ query } = {}) => {
+    await ensureOwnProfile();
     const term = typeof query === 'string' ? query.trim().slice(0, 24).toLowerCase() : '';
     let profileQuery = profiles.orderBy('handle');
     if (term) profileQuery = profileQuery.startAt(term).endAt(term + '\uf8ff');
