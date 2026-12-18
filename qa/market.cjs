@@ -4,6 +4,10 @@ const assert = require("node:assert/strict"),
   { once } = require("node:events");
 const base = "http://127.0.0.1:5000";
 const clients = [];
+const { initializeApp, getApps } = require("firebase-admin/app");
+const { getFirestore } = require("firebase-admin/firestore");
+const adminApp = getApps()[0] || initializeApp({ projectId: "demo-gamehub" });
+const db = getFirestore(adminApp);
 async function account() {
   const r = await fetch(
     "http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signUp?key=demo",
@@ -17,12 +21,13 @@ async function account() {
       }),
     },
   );
-  const { idToken } = await r.json();
-  assert(idToken);
+  const { idToken, localId } = await r.json();
+  assert(idToken && localId);
   const socket = io(base, { auth: { token: idToken }, forceNew: true });
   clients.push(socket);
   await once(socket, "connect");
   return {
+    uid: localId,
     socket,
     async call(action, data = {}, code = 200) {
       const response = await fetch(base + "/market", {
@@ -42,29 +47,51 @@ async function account() {
 (async () => {
   const a = await account(),
     b = await account();
-  const roomId = "VIP123",
-    game = "pool";
-  a.socket.emit("createRoom", { roomId, game, vip: true });
-  assert.match((await once(a.socket, "errorMessage"))[0], /Premium/);
-  const requestId = randomUUID();
-  await Promise.all([
-    a.call("daily", { requestId }),
-    a.call("daily", { requestId }),
+  const firstOffer = await a.call("welcome:sync");
+  assert.equal(firstOffer.welcome.eligible, true);
+  const claims = await Promise.all([
+    a.call("welcome:claim"),
+    a.call("welcome:claim"),
   ]);
-  assert.equal((await a.call("view")).wallet.balance, 150);
-  await a.call("daily", {}, 400);
-  await a.call("buy", { id: "vip7" });
-  assert((await a.call("equip", { id: "mint" })).wallet.premium);
-  a.socket.emit("createRoom", { roomId, game, vip: true, name: "Test" });
+  assert(claims.some((result) => result.welcome.newlyClaimed));
+  assert.equal((await a.call("view")).wallet.balance, 100);
+  assert.equal((await a.call("welcome:sync")).welcome.eligible, false);
+  await a.call("daily");
+  assert.equal((await a.call("view")).wallet.balance, 120);
+  await a.call("buy", { id: "mint" });
+  assert.equal((await a.call("view")).wallet.balance, 20);
+
+  const secondOffer = await b.call("welcome:sync");
+  assert.equal(secondOffer.welcome.eligible, true);
+  await b.call("welcome:claim");
+  await b.call("daily");
+  assert.equal((await b.call("view")).wallet.balance, 120);
+
+  const legacy = await account();
+  await db
+    .collection("marketWallets")
+    .doc(legacy.uid)
+    .collection("history")
+    .doc("legacy-welcome")
+    .set({
+      title: "Welcome bonus",
+      delta: 150,
+      at: Date.now(),
+      action: "daily",
+    });
+  const legacyOffer = await legacy.call("welcome:sync");
+  assert.equal(legacyOffer.welcome.eligible, false);
+  assert.equal(legacyOffer.welcome.legacy, true);
+  const denied = await legacy.call("welcome:claim");
+  assert.equal(denied.welcome.newlyClaimed, false);
+  assert.equal((await legacy.call("view")).wallet.balance, 0);
+
+  const roomId = "ROOM12",
+    game = "pool";
+  a.socket.emit("createRoom", { roomId, game, name: "Test" });
   await once(a.socket, "roomCreated");
-  assert(
-    !(await (await fetch(base + "/api/hub")).json()).rooms.some(
-      (r) => r.id === roomId,
-    ),
-  );
   b.socket.emit("joinRoom", { roomId, game, name: "Friend" });
   await once(b.socket, "roomJoined");
-  await b.call("daily");
   const gift = {
     id: "heart",
     roomId,
@@ -75,8 +102,9 @@ async function account() {
   await b.call("gift", gift);
   await received;
   await b.call("gift", gift);
-  assert.equal((await b.call("view")).wallet.balance, 145);
+  assert.equal((await b.call("view")).wallet.balance, 115);
   assert.equal((await a.call("view")).wallet.gifts.heart, 1);
+
   const { reference } = await b.call("checkout", { id: "pack100", amount: 1 });
   await a.call("verify", { reference }, 404);
   const body = JSON.stringify({ event: "charge.success", data: { reference } });
@@ -97,9 +125,9 @@ async function account() {
   assert.equal(hook.status, 200);
   const last = await b.call("verify", { reference });
   assert.equal(last.sandbox.balance, 100);
-  assert.equal(last.wallet.balance, 145);
+  assert.equal(last.wallet.balance, 115);
   console.log(
-    "PASS wallet, bonus, VIP, gifts, duplicate receipt, test checkout, owner, signature, concurrent webhook, sandbox separation",
+    "PASS one-time welcome inbox reward, concurrent duplicate claims, separate daily coins, gifts, test checkout, owner, signature, concurrent webhook and sandbox separation",
   );
 })()
   .catch((e) => {

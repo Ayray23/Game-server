@@ -41,6 +41,7 @@ function transition(edge, uid, target, verb) {
 }
 function installSocial({
   uid,
+  displayName = 'Player',
   store,
   action,
   notify,
@@ -76,7 +77,26 @@ function installSocial({
     notify(uid, 'social:changed');
     notify(target, 'social:changed');
   };
-  action('profile:get', async () => (await own.get()).data() || null);
+  action('profile:get', async () => {
+    const existing = await own.get();
+    if (existing.exists) return existing.data();
+    const base = String(displayName || 'player').toLowerCase()
+      .replace(/[^a-z0-9_]/g, '').slice(0, 17);
+    const handle = (base.length >= 3 ? base : 'player') + '_' + uid.slice(0, 6).toLowerCase();
+    const created = {
+      uid, handle, photo: '', discoverable: true, showPresence: true,
+      status: 'available',
+    };
+    await store.runTransaction(async (tx) => {
+      const [current, claim] = await tx.getAll(own, handles.doc(handle));
+      if (!current.exists) {
+        requireThat(!claim.exists || claim.get('uid') === uid, 'Username unavailable');
+        tx.create(handles.doc(handle), { uid });
+        tx.create(own, created);
+      }
+    });
+    return (await own.get()).data() || null;
+  });
   action(
     'profile:save',
     async ({ handle, discoverable, showPresence, status, photo }) => {
@@ -134,7 +154,7 @@ function installSocial({
     if (!visible.length) return [];
     const relations = await store.getAll(...visible.map((p) => peer(p.uid)));
     return visible
-      .filter((_, i) => !(relations[i].get('blocked') || []).length)
+      .filter((_, i) => !(relations[i].get('blocked') || []).length && !relations[i].get('state'))
       .map(({ uid, handle, photo }) => ({ uid, handle, photo }));
   });
   action('social:change', async ({ target, verb }) => {

@@ -41,6 +41,9 @@ async function account() {
     if (!reply.ok) throw Error(reply.error);
     return reply.value;
   };
+  const seeded = await call('profile:get');
+  assert.equal(seeded.discoverable, true);
+  assert.ok(seeded.handle);
   await call('profile:save', {
     handle: key,
     showPresence: true,
@@ -60,6 +63,7 @@ async function run() {
     a.call('social:change', { target: b.uid, verb: 'accept' }),
   );
   await b.call('social:change', { target: a.uid, verb: 'accept' });
+  assert.deepEqual(await a.call('social:search', { query: b.key }), []);
   await a.call('dm:send', {
     target: b.uid,
     text: 'Hello',
@@ -188,7 +192,8 @@ async function run() {
   assert.equal(friends.leaders[0].points,3);
   assert.equal(friends.leaders[0].you,false);
   assert.equal((await mine.call('season:leaderboard',{game:'ttt'})).leaders[0].wins,1);
-  console.log('X and O invite, ranked result and friend standings passed');
+  assert.ok((await mine.call('leaderboard:global')).some(p=>p.you && p.points>=3));
+  console.log('X and O invite, ranked result, friend standings and global leaderboard passed');
   const { initializeApp } = require('firebase-admin/app'),
     { getAuth } = require('firebase-admin/auth'),
     { getFirestore } = require('firebase-admin/firestore');

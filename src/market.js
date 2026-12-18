@@ -6,6 +6,7 @@ const {
   timingSafeEqual,
 } = require("node:crypto");
 const express = require("express");
+const { push: pushInbox, hash: notificationHash } = require("./hub/notifications");
 const DAY = 86400000;
 const catalog = [
   ...[
@@ -88,8 +89,8 @@ function apply(w, action, item, now = Date.now()) {
     title;
   if (action === "daily") {
     check(w.claimed !== day(), "Already claimed today");
-    delta = w.claimed === null ? 150 : w.until > now ? 40 : 20;
-    title = w.claimed === null ? "Welcome bonus" : "Daily bonus";
+    delta = w.until > now ? 40 : 20;
+    title = "Daily bonus";
     w.claimed = day();
   } else if (action === "credit") {
     check(item?.ngn);
@@ -176,6 +177,52 @@ function install(app, auth, db, origins, rooms, io) {
   const orders = (ref) => db.collection("marketOrders").doc(ref);
   const balance = async (uid) =>
     safe((await wallets(uid).get()).data() || blank());
+  const welcomeClaims = (uid) => db.collection("marketWelcomeClaims").doc(uid);
+  const welcomeHistory = (uid) =>
+    wallets(uid).collection("history").where("title", "==", "Welcome bonus").limit(1);
+  async function welcomeStatus(uid) {
+    const [claim, old] = await Promise.all([
+      welcomeClaims(uid).get(),
+      welcomeHistory(uid).get(),
+    ]);
+    if (claim.exists || !old.empty)
+      return { eligible: false, claimed: true, legacy: !claim.exists && !old.empty };
+    const ref = notificationHash("reward", null, "welcome-100", "welcome-bonus-v1");
+    await pushInbox(db, () => {}, uid, {
+      type: "reward",
+      ref: "welcome-100",
+      key: "welcome-bonus-v1",
+    });
+    const item = await db.collection("hubInboxes").doc(uid).collection("items").doc(ref).get();
+    check(item.exists, "Could not add welcome reward to your inbox", 503);
+    return { eligible: true, claimed: false };
+  }
+  async function claimWelcome(uid) {
+    const claim = welcomeClaims(uid);
+    const history = wallets(uid).collection("history").doc("welcome-bonus-v1");
+    const oldHistory = welcomeHistory(uid);
+    const now = Date.now();
+    return db.runTransaction(async (tx) => {
+      const [priorClaim, priorHistory, walletDoc] = await Promise.all([
+        tx.get(claim),
+        tx.get(oldHistory),
+        tx.get(wallets(uid)),
+      ]);
+      if (priorClaim.exists || !priorHistory.empty)
+        return { claimed: false, alreadyClaimed: true };
+      const wallet = walletDoc.data() || blank();
+      wallet.balance = (Number(wallet.balance) || 0) + 100;
+      tx.set(wallets(uid), wallet);
+      tx.create(claim, { uid, amount: 100, version: 1, claimedAt: now });
+      tx.create(history, {
+        title: "Welcome bonus",
+        delta: 100,
+        at: now,
+        action: "welcome",
+      });
+      return { claimed: true, alreadyClaimed: false };
+    });
+  }
   const limits = new Map();
   setInterval(() => limits.clear(), 60000).unref();
   function rate(id, max = 60) {
@@ -338,6 +385,18 @@ function install(app, auth, db, origins, rooms, io) {
         (mode === "test" &&
           (claims.admin === true ||
             process.env.FIREBASE_PROJECT_ID === "demo-gamehub"));
+      let welcome;
+      if (action === "welcome:sync") {
+        welcome = await welcomeStatus(uid);
+      } else if (action === "welcome:claim") {
+        const result = await claimWelcome(uid);
+        welcome = {
+          eligible: false,
+          claimed: result.claimed || result.alreadyClaimed,
+          newlyClaimed: result.claimed,
+          amount: result.claimed ? 100 : undefined,
+        };
+      }
       if (action === "summary")
         return res.json({
           wallet: await balance(uid),
@@ -380,7 +439,7 @@ function install(app, auth, db, origins, rooms, io) {
       if (action === "verify") {
         rate("verify:" + uid, 10);
         await complete(reference, uid);
-      } else if (action !== "view") {
+      } else if (!["view", "welcome:sync", "welcome:claim"].includes(action)) {
         check(
           ["buy", "equip", "daily", "gift"].includes(action) &&
             typeof requestId === "string" &&
@@ -467,6 +526,7 @@ function install(app, auth, db, origins, rooms, io) {
         history: history.docs.map((d) => d.data()),
         mode: payable ? mode : "off",
         report,
+        ...(welcome ? { welcome } : {}),
       });
     }),
   );
