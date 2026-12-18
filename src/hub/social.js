@@ -89,6 +89,27 @@ function installSocial({
     });
     return (await ref.get()).data() || null;
   }
+  async function ensureOwnProfile() {
+    const existing = await own.get();
+    if (existing.exists) return existing.data();
+    const base = String(displayName || 'player').toLowerCase()
+      .replace(/[^a-z0-9_]/g, '').slice(0, 17);
+    const handle = (base.length >= 3 ? base : 'player') + '_' + uid.slice(0, 6).toLowerCase();
+    const created = {
+      uid, handle, photo: '', discoverable: true, showPresence: true,
+      status: 'available',
+    };
+    await store.runTransaction(async (tx) => {
+      const [current, claim] = await tx.getAll(own, handles.doc(handle));
+      if (!current.exists) {
+        requireThat(!claim.exists || claim.get('uid') === uid, 'Username unavailable');
+        tx.create(handles.doc(handle), { uid });
+        tx.create(own, created);
+      }
+    });
+    return (await own.get()).data() || null;
+  }
+
   require('./groups').installGroups({
     uid,
     store,
@@ -112,26 +133,7 @@ function installSocial({
     notify(uid, 'social:changed');
     notify(target, 'social:changed');
   };
-  action('profile:get', async () => {
-    const existing = await own.get();
-    if (existing.exists) return existing.data();
-    const base = String(displayName || 'player').toLowerCase()
-      .replace(/[^a-z0-9_]/g, '').slice(0, 17);
-    const handle = (base.length >= 3 ? base : 'player') + '_' + uid.slice(0, 6).toLowerCase();
-    const created = {
-      uid, handle, photo: '', discoverable: true, showPresence: true,
-      status: 'available',
-    };
-    await store.runTransaction(async (tx) => {
-      const [current, claim] = await tx.getAll(own, handles.doc(handle));
-      if (!current.exists) {
-        requireThat(!claim.exists || claim.get('uid') === uid, 'Username unavailable');
-        tx.create(handles.doc(handle), { uid });
-        tx.create(own, created);
-      }
-    });
-    return (await own.get()).data() || null;
-  });
+  action('profile:get', async () => ensureOwnProfile());
   action(
     'profile:save',
     async ({ handle, discoverable, showPresence, status, photo }) => {
@@ -176,18 +178,21 @@ function installSocial({
     },
   );
   action('social:search', async ({ query }) => {
+    await ensureOwnProfile();
     const key = shortText(query, 24).toLowerCase();
     let handleQuery = profiles.orderBy('handle')
       .startAt(key).endAt(key + '\uf8ff');
     const handleDocs = await handleQuery.limit(30).get();
-    const capitalized = key.charAt(0).toUpperCase() + key.slice(1);
-    const prefixes = [...new Set([key, capitalized])];
-    const legacyPages = await Promise.all(prefixes.map((prefix) =>
-      store.collection('players').orderBy('username')
-        .startAt(prefix).endAt(prefix + '\uf8ff').limit(30).get()
-    ));
-    const legacyByUid = new Map();
-    for (const page of legacyPages) for (const doc of page.docs) legacyByUid.set(doc.id, doc);
+    // Legacy usernames were stored with user-entered casing. Prefix queries
+    // against that field are case-sensitive and miss mixed/uppercase names.
+    // Match case-insensitively, then return only minimal public profile data.
+    const legacySnapshot = await store.collection('players').get();
+    const legacyByUid = new Map(
+      legacySnapshot.docs
+        .filter((doc) => String(doc.get('username') || '').trim().toLowerCase().startsWith(key))
+        .slice(0, 60)
+        .map((doc) => [doc.id, doc]),
+    );
     const legacyRows = await Promise.all([...legacyByUid.values()].map((doc) => ensureLegacyProfile(doc)));
     const byUid = new Map();
     for (const profile of [...handleDocs.docs.map((d) => d.data()), ...legacyRows]) {
@@ -211,6 +216,7 @@ function installSocial({
   // Public directory exposes only minimal discoverable profile fields.
   // Private messaging and voice remain restricted to accepted friends.
   action('social:discover', async ({ query } = {}) => {
+    await ensureOwnProfile();
     const term = typeof query === 'string' ? query.trim().slice(0, 24).toLowerCase() : '';
     let profileQuery = profiles.orderBy('handle');
     if (term) profileQuery = profileQuery.startAt(term).endAt(term + '\uf8ff');
@@ -221,14 +227,12 @@ function installSocial({
     const legacyPlayers = store.collection('players');
     let legacyDocs;
     if (term) {
-      const capitalized = term.charAt(0).toUpperCase() + term.slice(1);
-      const prefixes = [...new Set([term, capitalized])];
-      const pages = await Promise.all(prefixes.map((prefix) =>
-        legacyPlayers.orderBy('username').startAt(prefix).endAt(prefix + '\uf8ff').limit(40).get()
-      ));
-      const byUid = new Map();
-      for (const page of pages) for (const doc of page.docs) byUid.set(doc.id, doc);
-      legacyDocs = [...byUid.values()];
+      // Match legacy usernames case-insensitively. Firestore prefix queries
+      // on the original field miss names entered in other letter casing.
+      const snapshot = await legacyPlayers.get();
+      legacyDocs = snapshot.docs
+        .filter((doc) => String(doc.get('username') || '').trim().toLowerCase().startsWith(term))
+        .slice(0, 60);
     } else {
       legacyDocs = (await legacyPlayers.orderBy('username').limit(60).get()).docs;
     }
