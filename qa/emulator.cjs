@@ -60,10 +60,24 @@ async function run() {
   await assert.rejects(a.call('hub:health'));
   assert.equal((await a.call('social:search', { query: b.key }))[0].uid, b.uid);
   await a.call('social:change', { target: b.uid, verb: 'request' });
+  const incomingNotifications = await b.call('notifications:list');
+  const friendRequestNotice = incomingNotifications.find(
+    (item) => item.type === 'friend-request' && item.from === a.uid,
+  );
+  assert.ok(friendRequestNotice, 'recipient should receive a friend request notification');
+  assert.equal(friendRequestNotice.readAt, null);
+  await b.call('notifications:read', { ids: [friendRequestNotice.id] });
+  const readNotice = (await b.call('notifications:list')).find(
+    (item) => item.id === friendRequestNotice.id,
+  );
+  assert.ok(readNotice.readAt, 'recipient can mark the request notification as read');
   await assert.rejects(
     a.call('social:change', { target: b.uid, verb: 'accept' }),
   );
   await b.call('social:change', { target: a.uid, verb: 'accept' });
+  assert.ok((await a.call('notifications:list')).some(
+    (item) => item.type === 'friend-accept' && item.from === b.uid,
+  ));
   assert.deepEqual(await a.call('social:search', { query: b.key }), []);
   await a.call('dm:send', {
     target: b.uid,
