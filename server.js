@@ -309,7 +309,9 @@ const on=(event,handler)=>s.on(event,(...args)=>{try{handler(...args)}catch(e){c
   const apply=()=>playTtt(r,p,{index,action,from});
   if(typeof ack!=='function')return apply();
   if(!r||!p)return ack({ok:false,error:'NOT_IN_ROOM'});
-  ack(acknowledgeMove(p,moveId,apply,()=>r.version||0));
+  const reply=acknowledgeMove(p,moveId,apply,()=>r.version||0);
+  if(!reply.ok&&reply.error==='MOVE_REJECTED')s.emit('game-state',state(r,s.id));
+  ack(reply);
  });
  on('game-action',(data,ack)=>{
   const {roomId,action,payload={}}=data;
@@ -324,7 +326,9 @@ const on=(event,handler)=>s.on(event,(...args)=>{try{handler(...args)}catch(e){c
   const apply=()=>r.game==='pool'&&action==='strike'
     ?strike(r,p,payload)
     :r.game==='connect4'?c4(r,p,action,payload):false;
-  ack(acknowledgeMove(p,data.moveId,apply,()=>r.version||0));
+  const reply=acknowledgeMove(p,data.moveId,apply,()=>r.version||0);
+  if(!reply.ok&&reply.error==='MOVE_REJECTED')s.emit('game-state',state(r,s.id));
+  ack(reply);
  });
  on('rematch',({roomId})=>{const r=rooms.get(rid(roomId));if(!r||!player(r,s.id)||r.players.length<2||r.status!=='finished')return;const hasBot=r.players.some(p=>p.isBot);if(!hasBot&&(r.arena||r.game==='connect4')){r.votes??=[];const slot=player(r,s.id).slot;if(!r.votes.includes(slot))r.votes.push(slot);if(r.votes.length<2)return broadcast(r)}clearTimeout(r.advanceTimer);reset(r);broadcast(r);scheduleBotTurn(r)});
  on('chat-message',({roomId,text:msg})=>{const r=rooms.get(rid(roomId)),p=r&&player(r,s.id),m=typeof msg==='string'&&msg.trim().slice(0,300);if(!r||!p||!m)return;const x={id:Date.now()+Math.random(),name:p.name,color:p.color,text:m,at:new Date().toISOString()};if(!r.vip)recordActivity('chat',p.name+' sent a message in '+r.game,r.game);r.messages.push(x);if(r.messages.length>50)r.messages.shift();io.to(r.id).emit('chat-message',x)});
