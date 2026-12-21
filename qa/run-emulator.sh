@@ -4,6 +4,7 @@ export FIREBASE_PROJECT_ID=demo-gamehub
 export FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099
 export FIRESTORE_EMULATOR_HOST=127.0.0.1:8080
 export CLIENT_ORIGIN=http://127.0.0.1:5173,http://localhost:5173
+export PORT=5000
 PAYSTACK_SECRET_KEY=sk_test_mock node -r ./qa/paystackMock.cjs server.js &
 server_pid=$!
 trap 'kill "$server_pid" 2>/dev/null || true' EXIT
