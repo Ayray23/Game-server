@@ -304,9 +304,13 @@ const on=(event,handler)=>s.on(event,(...args)=>{try{handler(...args)}catch(e){c
   s.join('watch:'+r.id);s.emit('watch-state',state(r));
  });
  on('make-move',(data,ack)=>{
-  const {roomId,index,action,from,moveId}=data;
+  const {roomId,index,action,from,moveId,round,ply}=data;
   const r=rooms.get(rid(roomId)),p=r&&player(r,s.id);
-  const apply=()=>playTtt(r,p,{index,action,from});
+  const apply=()=>{
+   if(round!==undefined&&round!==r?.round)return false;
+   if(ply!==undefined&&ply!==(r?.arena?.moves||0))return false;
+   return playTtt(r,p,{index,action,from});
+  };
   if(typeof ack!=='function')return apply();
   if(!r||!p)return ack({ok:false,error:'NOT_IN_ROOM'});
   const reply=acknowledgeMove(p,moveId,apply,()=>r.version||0);
