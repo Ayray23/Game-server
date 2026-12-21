@@ -199,6 +199,8 @@ async function run() {
   gameA.emit('make-move', {
     roomId: match.roomId,
     index: 0,
+    round: 1,
+    ply: 0,
     moveId: recoveredMoveId,
   }, () => {});
   await firstApplied;
@@ -216,22 +218,38 @@ async function run() {
   const duplicateAck = await gameA.timeout(5000).emitWithAck('make-move', {
     roomId: match.roomId,
     index: 0,
+    round: 1,
+    ply: 0,
     moveId: recoveredMoveId,
   });
   assert.equal(duplicateAck.ok, true);
   assert.equal(duplicateAck.duplicate, true);
   assert.equal((await restoredState).board.filter((value) => value === 'X').length, 1);
 
-  for (const [socket, index] of [
-    [gameB, 3],
-    [gameA, 1],
-    [gameB, 4],
-    [gameA, 2],
+  const staleSnapshot = wait(gameB, 'game-state', (state) => state.board[0] === 'X');
+  const staleReply = await gameB.timeout(5000).emitWithAck('make-move', {
+    roomId: match.roomId,
+    index: 3,
+    round: 0,
+    ply: 1,
+    moveId: randomUUID(),
+  });
+  assert.equal(staleReply.ok, false);
+  assert.equal(staleReply.error, 'MOVE_REJECTED');
+  assert.equal((await staleSnapshot).board[3], null);
+
+  for (const [socket, index, ply] of [
+    [gameB, 3, 1],
+    [gameA, 1, 2],
+    [gameB, 4, 3],
+    [gameA, 2, 4],
   ]) {
     const update = wait(socket, 'game-state', (state) => !!state.board[index]);
     const reply = await socket.timeout(5000).emitWithAck('make-move', {
       roomId: match.roomId,
       index,
+      round: 1,
+      ply,
       moveId: randomUUID(),
     });
     assert.equal(reply.ok, true);
