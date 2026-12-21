@@ -193,12 +193,12 @@ async function run() {
   oldGameA.io.engine.close();
   await disconnected;
 
-  let restoredRoom;
+  let restoredRoom, restoredState;
   gameA = await connect(mine.token, '/', gameASeat, (socket) => {
     restoredRoom = wait(socket, 'roomJoined');
+    restoredState = wait(socket, 'game-state', (state) => state.board[0] === 'X');
   });
   await restoredRoom;
-  const restoredState = wait(gameA, 'game-state', (state) => state.board[0] === 'X');
   const duplicateAck = await gameA.timeout(5000).emitWithAck('make-move', {
     roomId: match.roomId,
     index: 0,
