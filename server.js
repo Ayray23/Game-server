@@ -237,7 +237,7 @@ const market=require('./src/market').install(app,adminAuth,firestore,origins,roo
 io.on('connection',s=>{
 const on=(event,handler)=>s.on(event,(...args)=>{try{handler(...args)}catch(e){console.warn('Rejected '+event+' request:',e.message)}});
  function issueSeat(r,p){
-  if(r.reserved || !s.handshake.auth?.recoverSeat)return;
+  if(!s.handshake.auth?.recoverSeat)return;
   p.resume=require('node:crypto').randomBytes(32).toString('hex');
   s.emit('seatKey',p.resume);
  }
