@@ -205,7 +205,7 @@ async function run() {
   }, () => {});
   await firstApplied;
   const oldGameA = gameA;
-  const disconnected = new Promise((resolve) => oldGameA.once('disconnect', resolve));
+  const disconnected = wait(oldGameA, 'disconnect');
   oldGameA.io.engine.close();
   await disconnected;
 
