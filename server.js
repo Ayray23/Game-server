@@ -386,12 +386,14 @@ const on=(event,handler)=>s.on(event,(...args)=>{try{handler(...args)}catch(e){c
  if(typeof resume==='string' && /^[a-f0-9]{64}$/.test(resume)){
   let restored=false;
   for(const r of rooms.values()){
-   const seat=r.players.find(p=>p.resume===resume && p.uid===(s.data.uid||null));
+   const seat=r.players.find(p=>(p.resume===resume||p.priorResume===resume) && p.uid===(s.data.uid||null));
    if(!seat)continue;
    const previous=io.sockets.sockets.get(seat.id);
    clearTimeout(seat.pending);
    delete seat.pending;
    seat.id=s.id;
+   // Keep the presented key valid: the replacement can be lost on a weak link.
+   seat.priorResume=resume;
    if(previous && previous!==s)previous.disconnect(true);
    s.join(r.id);
    issueSeat(r,seat);
