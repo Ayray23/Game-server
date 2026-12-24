@@ -84,9 +84,17 @@ test('the same tab reconnecting over a stale socket is not a conflict', async (t
 test('the opponent is told how long a dropped seat is held', async (t) => {
   const { match } = await start(t, 5083, { SEAT_HOLD_SECONDS: '90' });
   const { a, b } = await match();
-  const state = next(b, 'game-state');
+  // Skip the state still in flight from the join.
+  const held = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('no hold notice')), 6000);
+    b.on('game-state', (state) => {
+      if (state.players[0].awayMs == null) return;
+      clearTimeout(timer);
+      resolve(state.players[0].awayMs);
+    });
+  });
   a.io.engine.close();
-  const away = (await state).players[0].awayMs;
+  const away = await held;
   assert.ok(away > 85000 && away <= 90000, String(away));
 });
 
