@@ -5,14 +5,15 @@ const assert = require('node:assert/strict'),
 const { EVENTS: E } = require('../src/hub/protocol');
 const base = 'http://127.0.0.1:5000',
   clients = [];
-async function connect(token, namespace = '/hub') {
+async function connect(token, namespace = '/hub', seat = null, setup = null) {
   const socket = io(base + namespace, {
     forceNew: true,
     transports: ['websocket'],
-    auth: { token },
+    auth: { token, ...(namespace === '/' ? { recoverSeat: true } : {}), ...(seat ? { seat } : {}) },
     reconnection: false,
   });
   clients.push(socket);
+  setup?.(socket);
   await new Promise((resolve, reject) => {
     socket.once('connect', resolve);
     socket.once('connect_error', reject);
@@ -59,10 +60,24 @@ async function run() {
   await assert.rejects(a.call('hub:health'));
   assert.equal((await a.call('social:search', { query: b.key }))[0].uid, b.uid);
   await a.call('social:change', { target: b.uid, verb: 'request' });
+  const incomingNotifications = await b.call('notifications:list');
+  const friendRequestNotice = incomingNotifications.find(
+    (item) => item.type === 'friend-request' && item.from === a.uid,
+  );
+  assert.ok(friendRequestNotice, 'recipient should receive a friend request notification');
+  assert.equal(friendRequestNotice.readAt, null);
+  await b.call('notifications:read', { ids: [friendRequestNotice.id] });
+  const readNotice = (await b.call('notifications:list')).find(
+    (item) => item.id === friendRequestNotice.id,
+  );
+  assert.ok(readNotice.readAt, 'recipient can mark the request notification as read');
   await assert.rejects(
     a.call('social:change', { target: b.uid, verb: 'accept' }),
   );
   await b.call('social:change', { target: a.uid, verb: 'accept' });
+  assert.ok((await a.call('notifications:list')).some(
+    (item) => item.type === 'friend-accept' && item.from === b.uid,
+  ));
   assert.deepEqual(await a.call('social:search', { query: b.key }), []);
   await a.call('dm:send', {
     target: b.uid,
@@ -161,28 +176,87 @@ async function run() {
   await other.call('match:accept', { id: offer.id });
   const match = await started;
   assert.equal(match.path, '/tictactoeonline');
-  const gameA = await connect(mine.token, '/'),
-    gameB = await connect(other.token, '/');
+  let gameA = await connect(mine.token, '/'),
+    gameB = await connect(other.token, '/'),
+    gameASeat = null;
   for (const [socket, name] of [
     [gameA, 'One'],
     [gameB, 'Two'],
   ]) {
+    const seatKey = new Promise((resolve) => socket.once('seatKey', resolve));
     const joined = wait(socket, 'roomJoined');
     socket.emit('joinRoom', { game: 'ttt', roomId: match.roomId, name });
     await joined;
+    const key = await seatKey;
+    if (name === 'One') gameASeat = key;
   }
-  for (const [socket, index] of [
-    [gameA, 0],
-    [gameB, 3],
-    [gameA, 1],
-    [gameB, 4],
-    [gameA, 2],
+  assert.ok(gameASeat, 'the first player should receive a reconnect seat key');
+
+  // Apply the first move, deliberately close the transport before relying on
+  // its acknowledgement, then resume the same seat and retry the same ID.
+  const recoveredMoveId = randomUUID();
+  const firstApplied = wait(gameA, 'game-state', (state) => state.board[0] === 'X');
+  gameA.emit('make-move', {
+    roomId: match.roomId,
+    index: 0,
+    round: 1,
+    ply: 0,
+    moveId: recoveredMoveId,
+  }, () => {});
+  await firstApplied;
+  const oldGameA = gameA;
+  const disconnected = wait(oldGameA, 'disconnect');
+  oldGameA.io.engine.close();
+  await disconnected;
+
+  let restoredRoom, restoredState;
+  gameA = await connect(mine.token, '/', gameASeat, (socket) => {
+    restoredRoom = wait(socket, 'roomJoined');
+    restoredState = wait(socket, 'game-state', (state) => state.board[0] === 'X');
+  });
+  await restoredRoom;
+  const duplicateAck = await gameA.timeout(5000).emitWithAck('make-move', {
+    roomId: match.roomId,
+    index: 0,
+    round: 1,
+    ply: 0,
+    moveId: recoveredMoveId,
+  });
+  assert.equal(duplicateAck.ok, true);
+  assert.equal(duplicateAck.duplicate, true);
+  assert.equal((await restoredState).board.filter((value) => value === 'X').length, 1);
+
+  const staleSnapshot = wait(gameB, 'game-state', (state) => state.board[0] === 'X');
+  const staleReply = await gameB.timeout(5000).emitWithAck('make-move', {
+    roomId: match.roomId,
+    index: 3,
+    round: 0,
+    ply: 1,
+    moveId: randomUUID(),
+  });
+  assert.equal(staleReply.ok, false);
+  assert.equal(staleReply.error, 'MOVE_REJECTED');
+  assert.equal((await staleSnapshot).board[3], null);
+
+  for (const [socket, index, ply] of [
+    [gameB, 3, 1],
+    [gameA, 1, 2],
+    [gameB, 4, 3],
+    [gameA, 2, 4],
   ]) {
-    const update = wait(socket, 'game-state', (s) => !!s.board[index]);
-    socket.emit('make-move', { roomId: match.roomId, index });
+    const update = wait(socket, 'game-state', (state) => !!state.board[index]);
+    const reply = await socket.timeout(5000).emitWithAck('make-move', {
+      roomId: match.roomId,
+      index,
+      round: 1,
+      ply,
+      moveId: randomUUID(),
+    });
+    assert.equal(reply.ok, true);
     const state = await update;
     if (index === 2) assert.equal(state.winner, 0);
   }
+  console.log('X and O accepted move, disconnect recovery and duplicate acknowledgement passed');
   for(let i=0;i<20;i++){
     if((await mine.call('season:me',{game:'ttt'})).points===3)break;
     await new Promise(resolve=>setTimeout(resolve,100));
