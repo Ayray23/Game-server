@@ -43,3 +43,19 @@ Match events use match:queue/offer/accept/cancel/start/input/state/snapshot/end.
     npx --yes firebase-tools@15.38.0 emulators:exec --only auth,firestore --project demo-gamehub 'bash qa/run-emulator.sh'
 
 5. Use two staging users and a third outsider to check invites, message privacy, audio, reconnect and host migration. Check game results against stored matches. Confirm regular users cannot access moderation. Review the PRs together and deploy compatible server and client builds only after review. Roll back by redeploying the previous compatible pair. Retain Firestore history.
+
+## Voice reliability and TURN
+
+GameHub uses Socket.IO for authenticated voice-room membership and WebRTC for peer audio. Firebase remains the identity/profile store; voice media is not stored in Firebase. The server returns ICE configuration from `src/hub/ice.js`.
+
+For real mobile-network reliability, configure a TURN relay on the Render service. STUN-only connections are best effort and can fail behind carrier-grade NAT. Add these Render environment variables (never commit credentials):
+
+- `STUN_URLS`: optional comma-separated STUN endpoints. `STUN_URL` remains supported.
+- `TURN_URLS`: comma-separated TURN/TURNS endpoints, preferably UDP plus TLS/TCP fallback (for example, `turn:relay.example:3478?transport=udp,turns:relay.example:5349?transport=tcp`).
+- Choose one credential method:
+  - `TURN_USERNAME` and `TURN_CREDENTIAL` for a provider's static credential pair; or
+  - `TURN_SECRET` for coturn REST/HMAC credentials. `TURN_CREDENTIAL_TTL` defaults to 3600 seconds.
+
+Do not put TURN secrets in the Vite frontend environment. The authenticated `voice:ice` action returns short-lived credentials to signed-in clients. Client audio enables echo cancellation, noise suppression and automatic gain control, caps the audio sender bitrate, queues early ICE candidates, and retries ICE negotiation after temporary path failures. Socket reconnect rejoins the voice channel where the server-side call is still active.
+
+A TURN service must actually be provisioned and its credentials added to Render before relay fallback is available. The code cannot create a TURN service or invent provider credentials. Test two phones on different carriers (for example MTN and Airtel), then test Wi-Fi-to-mobile, background/foreground, and a network switch during a call. Mobile operating systems may suspend browser audio or sockets in the background; reconnection is best-effort, not a guarantee of uninterrupted background calls.
