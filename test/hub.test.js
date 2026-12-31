@@ -49,7 +49,7 @@ test('voice ICE configuration supports multiple STUN and TURN URLs without expos
     assert.deepEqual(servers[0],{urls:'stun:one.example:3478'});
     assert.deepEqual(servers[1],{urls:'stun:two.example:3478'});
     assert.deepEqual(servers[2].urls,['turn:relay.example:3478?transport=udp','turns:relay.example:5349?transport=tcp']);
-    assert.match(servers[2].username,/^\\d+:player-a$/);
+    assert.match(servers[2].username,/^\d+:player-a$/);
     assert.ok(servers[2].credential);
     assert.equal(JSON.stringify(servers).includes('test-only-secret'),false);
     process.env.TURN_USERNAME='static-user';
