@@ -95,6 +95,7 @@ function input(state, uid, action) {
 }
 
 function snapshot(state, uid) {
+  if (!state.players.includes(uid)) throw new Error('Session access required');
   advance(state);
   return {
     width: WIDTH,
