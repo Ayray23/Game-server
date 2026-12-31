@@ -17,5 +17,5 @@ jobs:
           java-version: 21
       - run: npm ci
       - run: npm test
-      - run: npm audit --audit-level=high
       - run: npx --yes firebase-tools@15.38.0 emulators:exec --only auth,firestore --project demo-gamehub 'bash qa/run-emulator.sh'
+      - run: npm audit --audit-level=high
