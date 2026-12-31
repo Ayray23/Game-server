@@ -241,6 +241,16 @@ function existingGames() {
       version: 'legacy',
       assets: { lazy: true },
     });
+  const airHockey = require('./airHockey');
+  registry.register({
+    id: 'air-hockey', name: 'Air Hockey', path: '/play/air-hockey',
+    description: 'Fast one-on-one table hockey. First to seven goals wins.',
+    thumbnail: null, category: 'Sports', platforms: ['web', 'mobile'],
+    minPlayers: 2, maxPlayers: 2, modes: ['casual'], multiplayer: true,
+    spectators: false, matchmaking: { players: 2, teamSize: 1 },
+    network: { transport: 'socket.io', authoritative: true },
+    available: true, version: '1.0.0', assets: { lazy: true },
+  }, airHockey);
   return registry;
 }
 module.exports = { GameRegistry, Matchmaker, existingGames };
