@@ -34,3 +34,33 @@ test('simulation rate, clock history and cleanup',()=>{
  const sim=require('../src/hub/simulation').simulation({tickHz:10,updateHz:5,clock:()=>time,step:()=>steps++,capture:()=>steps,send:v=>sent.push(v)});
  time=200;sim.advance();assert.deepEqual(sent,[2]);assert.equal(sim.historyAt(200),2);assert.throws(()=>sim.setRate(11));sim.dispose();
 });
+
+test('voice ICE configuration supports multiple STUN and TURN URLs without exposing the TURN secret',()=>{
+  const keys=['STUN_URLS','STUN_URL','TURN_URLS','TURN_URL','TURN_USERNAME','TURN_CREDENTIAL','TURN_SECRET','TURN_CREDENTIAL_TTL'];
+  const before=Object.fromEntries(keys.map(key=>[key,process.env[key]]));
+  try {
+    for (const key of keys) delete process.env[key];
+    process.env.STUN_URLS='stun:one.example:3478, stun:two.example:3478';
+    process.env.TURN_URLS='turn:relay.example:3478?transport=udp,turns:relay.example:5349?transport=tcp';
+    process.env.TURN_SECRET='test-only-secret';
+    process.env.TURN_CREDENTIAL_TTL='1800';
+    const servers=require('../src/hub/ice').iceServers('player-a');
+    assert.equal(servers.length,3);
+    assert.deepEqual(servers[0],{urls:'stun:one.example:3478'});
+    assert.deepEqual(servers[1],{urls:'stun:two.example:3478'});
+    assert.deepEqual(servers[2].urls,['turn:relay.example:3478?transport=udp','turns:relay.example:5349?transport=tcp']);
+    assert.match(servers[2].username,/^\d+:player-a$/);
+    assert.ok(servers[2].credential);
+    assert.equal(JSON.stringify(servers).includes('test-only-secret'),false);
+    process.env.TURN_USERNAME='static-user';
+    process.env.TURN_CREDENTIAL='static-password';
+    const staticServers=require('../src/hub/ice').iceServers('player-b');
+    assert.equal(staticServers.at(-1).username,'static-user');
+    assert.equal(staticServers.at(-1).credential,'static-password');
+  } finally {
+    for (const key of keys) {
+      if (before[key] === undefined) delete process.env[key];
+      else process.env[key]=before[key];
+    }
+  }
+});

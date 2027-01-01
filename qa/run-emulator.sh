@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 export FIREBASE_PROJECT_ID=demo-gamehub
+export PORT=5000
 export FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099
 export FIRESTORE_EMULATOR_HOST=127.0.0.1:8080
 export CLIENT_ORIGIN=http://127.0.0.1:5173,http://localhost:5173
