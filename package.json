@@ -28,6 +28,6 @@
     "socket.io-client": "^4.8.4"
   },
   "overrides": {
-    "ws": "8.23.4"
+    "ws": "^8.23.4"
   }
 }
