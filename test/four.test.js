@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const { io } = require("socket.io-client");
 const { spawn } = require("node:child_process");
 const { once } = require("node:events");
+const { randomUUID } = require("node:crypto");
 test(
   "Four rejects invalid and late moves, restores the seat and clears previous chat",
   { timeout: 14000 },
@@ -36,18 +37,19 @@ test(
     b.emit("joinRoom", { roomId, game, name: "Two" });
     await next(b);
     const move = (s, col, ply, round = 1) =>
-      s.emit("game-action", {
+      s.timeout(3000).emitWithAck("game-action", {
         roomId,
         action: "drop",
         payload: { col, ply, round },
+        moveId: randomUUID(),
       });
-    move(b, 3, 0);
-    move(a, null, 0);
-    move(a, 7, 0);
-    move(a, 2, 0, 2);
-    move(a, 5, 1);
+    assert.equal((await move(b, 3, 0)).ok, false);
+    assert.equal((await move(a, null, 0)).ok, false);
+    assert.equal((await move(a, 7, 0)).ok, false);
+    assert.equal((await move(a, 2, 0, 2)).ok, false);
+    assert.equal((await move(a, 5, 1)).ok, false);
     const first = next(a);
-    move(a, 0, 0);
+    assert.equal((await move(a, 0, 0)).ok, true);
     assert.equal((await first).board[35], 0);
     const message = once(b, "chat-message");
     a.emit("chat-message", { roomId, text: "first match" });
@@ -62,7 +64,8 @@ test(
     assert.equal((await history)[0][0].text, "first match");
     for (let i = 1; i < 7; i++) {
       const snapshot = next(resumed);
-      move(i % 2 ? b : resumed, i % 2, i);
+      const reply = await move(i % 2 ? b : resumed, i % 2, i);
+      assert.equal(reply.ok, true);
       const g = await snapshot;
       if (i === 6) {
         assert.equal(g.winner, 0);

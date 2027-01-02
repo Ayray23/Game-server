@@ -73,11 +73,19 @@ class Rooms {
     room.version++;
     return room;
   }
-  chat(uid, text) {
+  chat(uid, text, requestId) {
     const room = this.member(uid);
+    // A retry after a lost acknowledgement must not post twice.
+    const key = typeof requestId === 'string' && /^[\w-]{8,64}$/.test(requestId) ? uid + ':' + requestId : null;
+    if (!room.sent) Object.defineProperty(room, 'sent', { value: new Set() });
+    if (key && room.sent.has(key)) return null;
     room.messages.push({ id: randomUUID(), uid, label: room.members.find(m => m.uid === uid).label,
       text: shortText(text, 500), at: Date.now() });
     if (room.messages.length > 50) room.messages.shift();
+    if (key) {
+      room.sent.add(key);
+      if (room.sent.size > 100) room.sent.delete(room.sent.values().next().value);
+    }
     room.version++;
     return room;
   }

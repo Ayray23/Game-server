@@ -170,7 +170,8 @@ function attachHub(io, { verify, store, auth, reserve, grace = 60000 }) {
     action(EVENTS.READY, (d) => announce(rooms.ready(uid, d.ready)));
     action(EVENTS.CHAT, async (d) => {
       if (store) await requireUnmuted(store, uid);
-      const r = rooms.chat(uid, d.text);
+      const r = rooms.chat(uid, d.text, d.requestId);
+      if (!r) return;
       for (const member of r.members)
         notify(member.uid, 'hub:room:delta', {
           id: r.id,
