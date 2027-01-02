@@ -15,7 +15,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      - run: npm install --package-lock-only --ignore-scripts
+      - run: npm install --package-lock-only --ignore-scripts --no-audit
       - run: npm ci
       - run: npm run lint
       - run: npm run build

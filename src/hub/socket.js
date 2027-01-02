@@ -118,7 +118,7 @@ function attachHub(io, { verify, store, auth, reserve, grace = 60000 }) {
         const now = Date.now();
         bucket.tokens = Math.min(
           60,
-          bucket.tokens + (now - bucket.refill) / 250,
+          bucket.tokens + (now - bucket.refill) / (event === 'match:input' ? 50 : 250),
         );
         bucket.refill = now;
         if (bucket.tokens < 1 || bucket.pending >= 8)
